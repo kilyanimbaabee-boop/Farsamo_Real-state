@@ -5,8 +5,10 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(({command}) => {
+  const repoName = process.env.GITHUB_REPOSITORY?.split('/')[1];
+  const pagesBase = repoName ? `/${repoName}/` : '/Farsamo-real-state/';
   return {
-    base: command === 'build' ? '/Farsamo-real-state/' : '/',
+    base: command === 'build' ? pagesBase : '/',
     plugins: [
       react(),
       tailwindcss(),
