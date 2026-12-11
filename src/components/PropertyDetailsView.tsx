@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import type { Agent, Language, Property } from '../shared/types';
 import { CATEGORY_LABELS, UI_TEXT, formatUsd } from '../lib/i18n';
+import { resolveAssetUrl } from '../lib/assets';
+import { fetchPublicPropertyDetails, submitPublicInquiry } from '../lib/apiClient';
 import { SomaliaMap } from './SomaliaMap';
 import { PropertyCard } from './PropertyCard';
 
@@ -66,12 +68,7 @@ export const PropertyDetailsView: React.FC<PropertyDetailsViewProps> = ({
     setActivePhotoIndex(0);
     setInqSent(false);
 
-    fetch(`/api/public/properties/${encodeURIComponent(propertyId)}`)
-      .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to load property');
-        return data;
-      })
+    fetchPublicPropertyDetails(propertyId)
       .then((data) => {
         if (!active) return;
         setProperty(data.property);
@@ -102,19 +99,17 @@ export const PropertyDetailsView: React.FC<PropertyDetailsViewProps> = ({
     if (!property || !inqName.trim() || !inqPhone.trim() || !inqMsg.trim()) return;
     setInqSending(true);
     try {
-      const res = await fetch('/api/public/inquiries', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          propertyId: property.id,
-          propertyTitle: lang === 'so' ? property.titleSo : property.titleEn,
-          customerName: inqName.trim(),
-          customerPhone: inqPhone.trim(),
-          customerEmail: inqEmail.trim(),
-          message: inqMsg.trim(),
-        }),
+      await submitPublicInquiry({
+        propertyId: property.id,
+        propertyTitle: lang === 'so' ? property.titleSo : property.titleEn,
+        customerName: inqName.trim(),
+        customerPhone: inqPhone.trim(),
+        customerEmail: inqEmail.trim(),
+        message: inqMsg.trim(),
       });
-      if (res.ok) setInqSent(true);
+      setInqSent(true);
+    } catch {
+      // ignore error
     } finally {
       setInqSending(false);
     }
@@ -208,7 +203,7 @@ export const PropertyDetailsView: React.FC<PropertyDetailsViewProps> = ({
       <div className="mb-8 grid gap-4 lg:grid-cols-4">
         <div className="relative aspect-[16/10] overflow-hidden rounded-2xl bg-[#0B1D3A] lg:col-span-3">
           <img
-            src={property.images[activePhotoIndex] || property.images[0]}
+            src={resolveAssetUrl(property.images[activePhotoIndex] || property.images[0])}
             alt={title}
             referrerPolicy="no-referrer"
             className="h-full w-full object-cover"
@@ -233,7 +228,7 @@ export const PropertyDetailsView: React.FC<PropertyDetailsViewProps> = ({
                 activePhotoIndex === idx ? 'border-[#C9A227] shadow-md' : 'border-transparent opacity-75 hover:opacity-100'
               }`}
             >
-              <img src={imgUrl} alt={`${title} ${idx + 1}`} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+              <img src={resolveAssetUrl(imgUrl)} alt={`${title} ${idx + 1}`} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
             </button>
           ))}
         </div>
@@ -372,7 +367,7 @@ export const PropertyDetailsView: React.FC<PropertyDetailsViewProps> = ({
             {agent && (
               <div className="mb-6 flex items-center gap-4 border-b border-slate-100 pb-5">
                 <img
-                  src={agent.photoUrl}
+                  src={resolveAssetUrl(agent.photoUrl)}
                   alt={agent.name}
                   referrerPolicy="no-referrer"
                   className="h-16 w-16 rounded-full object-cover border border-[#C9A227]/50"

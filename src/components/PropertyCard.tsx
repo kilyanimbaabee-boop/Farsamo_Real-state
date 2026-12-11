@@ -2,6 +2,7 @@ import React from 'react';
 import { Bath, BedDouble, Heart, MapPin, Maximize2, MessageCircle, PhoneCall, Share2 } from 'lucide-react';
 import type { Language, Property } from '../shared/types';
 import { CATEGORY_LABELS, UI_TEXT, formatUsd } from '../lib/i18n';
+import { resolveAssetUrl } from '../lib/assets';
 
 interface PropertyCardProps {
   property: Property;
@@ -46,7 +47,7 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
       <div className="relative aspect-[4/3] w-full overflow-hidden bg-gradient-to-br from-[#0B1D3A] to-[#1D3557]">
         {property.images[0] ? (
           <img
-            src={property.images[0]}
+            src={resolveAssetUrl(property.images[0])}
             alt={title}
             referrerPolicy="no-referrer"
             loading="lazy"

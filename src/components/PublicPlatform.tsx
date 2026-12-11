@@ -23,6 +23,8 @@ import {
 } from 'lucide-react';
 import type { Agent, City, Language, Property, PropertyCategory, SiteSettings, Testimonial } from '../shared/types';
 import { CATEGORY_LABELS, UI_TEXT, formatUsd } from '../lib/i18n';
+import { resolveAssetUrl } from '../lib/assets';
+import { fetchPublicBootstrap, fetchPublicProperties, submitPublicInquiry } from '../lib/apiClient';
 import { BrandLogo } from './BrandLogo';
 import { PropertyCard } from './PropertyCard';
 import { SomaliaMap } from './SomaliaMap';
@@ -105,8 +107,7 @@ export const PublicPlatform: React.FC<PublicPlatformProps> = ({ onOpenAdmin }) =
   const [contactSubmitting, setContactSubmitting] = useState(false);
 
   useEffect(() => {
-    fetch('/api/public/bootstrap')
-      .then((res) => res.json())
+    fetchPublicBootstrap()
       .then((data) => {
         setSettings(data.settings);
         setLang(data.settings?.defaultLanguage || 'so');
@@ -119,6 +120,13 @@ export const PublicPlatform: React.FC<PublicPlatformProps> = ({ onOpenAdmin }) =
         setSaleProps(data.saleProperties || []);
         setCategories(data.categories || []);
         setTotalActiveCount(data.totalActiveCount || 1250);
+
+        const urlParams = new URLSearchParams(window.location.search);
+        const sharedProp = urlParams.get('property');
+        if (sharedProp) {
+          setSelectedPropertyId(sharedProp);
+          setView('details');
+        }
       })
       .finally(() => setLoadingBoot(false));
   }, []);
@@ -147,7 +155,8 @@ export const PublicPlatform: React.FC<PublicPlatformProps> = ({ onOpenAdmin }) =
 
   const handleShare = (prop: Property) => {
     const title = lang === 'so' ? prop.titleSo : prop.titleEn;
-    const shareUrl = `${window.location.origin}/?property=${encodeURIComponent(prop.id)}`;
+    const base = import.meta.env.BASE_URL || '/';
+    const shareUrl = `${window.location.origin}${base}?property=${encodeURIComponent(prop.id)}`;
     if (navigator.clipboard) {
       void navigator.clipboard.writeText(`${title} — ${formatUsd(prop.price)} (${shareUrl})`);
     }
@@ -184,8 +193,7 @@ export const PublicPlatform: React.FC<PublicPlatformProps> = ({ onOpenAdmin }) =
     params.set('limit', view === 'map' ? '100' : '12');
 
     setSearchLoading(true);
-    fetch(`/api/public/properties?${params.toString()}`)
-      .then((res) => res.json())
+    fetchPublicProperties(params)
       .then((data) => {
         setSearchResults(data.items || []);
         setSearchTotal(data.total || 0);
@@ -273,24 +281,18 @@ export const PublicPlatform: React.FC<PublicPlatformProps> = ({ onOpenAdmin }) =
     if (!contactName.trim() || !contactPhone.trim() || !contactMessage.trim()) return;
     setContactSubmitting(true);
     try {
-      const res = await fetch('/api/public/inquiries', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          propertyTitle: 'General Website Contact',
-          customerName: contactName.trim(),
-          customerPhone: contactPhone.trim(),
-          customerEmail: contactEmail.trim(),
-          message: contactMessage.trim(),
-        }),
+      await submitPublicInquiry({
+        propertyTitle: 'General Website Contact',
+        customerName: contactName.trim(),
+        customerPhone: contactPhone.trim(),
+        customerEmail: contactEmail.trim(),
+        message: contactMessage.trim(),
       });
-      if (res.ok) {
-        setContactSent(true);
-        setContactName('');
-        setContactPhone('');
-        setContactEmail('');
-        setContactMessage('');
-      }
+      setContactSent(true);
+      setContactName('');
+      setContactPhone('');
+      setContactEmail('');
+      setContactMessage('');
     } finally {
       setContactSubmitting(false);
     }
@@ -531,7 +533,7 @@ export const PublicPlatform: React.FC<PublicPlatformProps> = ({ onOpenAdmin }) =
             {/* HERO SECTION */}
             <section className="relative overflow-hidden bg-[#0B1D3A]">
               <img
-                src={settings?.heroImageUrl || '/src/assets/images/hero_somalia_villa_1796972413943.jpg'}
+                src={resolveAssetUrl(settings?.heroImageUrl || '/src/assets/images/hero_somalia_villa_1796972413943.jpg')}
                 alt="FARSAMO REAL ESTATE Somalia"
                 referrerPolicy="no-referrer"
                 className="absolute inset-0 h-full w-full object-cover opacity-55"
@@ -764,7 +766,7 @@ export const PublicPlatform: React.FC<PublicPlatformProps> = ({ onOpenAdmin }) =
                     className="group relative flex h-56 flex-col justify-end overflow-hidden rounded-xl border border-slate-200 bg-[#0B1D3A] p-5 text-left cursor-pointer"
                   >
                     <img
-                      src={city.imageUrl}
+                      src={resolveAssetUrl(city.imageUrl)}
                       alt={city.name}
                       referrerPolicy="no-referrer"
                       className="absolute inset-0 h-full w-full object-cover opacity-70 transition-transform duration-300 group-hover:scale-105"
@@ -831,7 +833,7 @@ export const PublicPlatform: React.FC<PublicPlatformProps> = ({ onOpenAdmin }) =
                   <div key={agent.id} className="rounded-xl border border-slate-200 bg-white p-5">
                     <div className="flex items-center gap-3.5">
                       <img
-                        src={agent.photoUrl}
+                        src={resolveAssetUrl(agent.photoUrl)}
                         alt={agent.name}
                         referrerPolicy="no-referrer"
                         className="h-14 w-14 rounded-full object-cover border border-[#C9A227]/40"
@@ -1339,7 +1341,7 @@ export const PublicPlatform: React.FC<PublicPlatformProps> = ({ onOpenAdmin }) =
                 >
                   <div className="relative h-40 overflow-hidden bg-[#0B1D3A]">
                     <img
-                      src={city.imageUrl}
+                      src={resolveAssetUrl(city.imageUrl)}
                       alt={city.name}
                       referrerPolicy="no-referrer"
                       className="h-full w-full object-cover opacity-80 transition-transform duration-300 group-hover:scale-105"
@@ -1379,7 +1381,7 @@ export const PublicPlatform: React.FC<PublicPlatformProps> = ({ onOpenAdmin }) =
                 <div key={agent.id} className="flex flex-col rounded-2xl border border-slate-200 bg-white p-6">
                   <div className="flex items-center gap-4">
                     <img
-                      src={agent.photoUrl}
+                      src={resolveAssetUrl(agent.photoUrl)}
                       alt={agent.name}
                       referrerPolicy="no-referrer"
                       className="h-20 w-20 rounded-full object-cover border-2 border-[#C9A227]"

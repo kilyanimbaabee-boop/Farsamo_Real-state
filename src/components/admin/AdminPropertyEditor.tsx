@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ImagePlus, MapPin, Save, Trash2, X } from 'lucide-react';
 import type { Agent, City, MediaAsset, Property, PropertyCategory, PropertyStatus, VerificationStatus } from '../../shared/types';
+import { resolveAssetUrl } from '../../lib/assets';
 import { SomaliaMap } from '../SomaliaMap';
 
 const CATEGORIES: PropertyCategory[] = [
@@ -526,7 +527,7 @@ export const AdminPropertyEditor: React.FC<AdminPropertyEditorProps> = ({
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 md:grid-cols-6">
           {images.map((url, idx) => (
             <div key={`${url}-${idx}`} className="group relative aspect-[4/3] overflow-hidden rounded-lg border border-slate-200 bg-white">
-              <img src={url} alt={`Photo ${idx + 1}`} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+              <img src={resolveAssetUrl(url)} alt={`Photo ${idx + 1}`} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
               {images.length > 1 && (
                 <button
                   type="button"
@@ -556,7 +557,7 @@ export const AdminPropertyEditor: React.FC<AdminPropertyEditorProps> = ({
                   onClick={() => setImages((prev) => (prev.includes(m.url) ? prev : [...prev, m.url]))}
                   className="overflow-hidden rounded-lg border border-slate-200 bg-white hover:border-[#C9A227] cursor-pointer"
                 >
-                  <img src={m.url} alt={m.name} referrerPolicy="no-referrer" className="h-16 w-full object-cover" />
+                  <img src={resolveAssetUrl(m.url)} alt={m.name} referrerPolicy="no-referrer" className="h-16 w-full object-cover" />
                 </button>
               ))}
             </div>

@@ -29,6 +29,7 @@ import type {
   Testimonial,
 } from '../../shared/types';
 import { formatUsd } from '../../lib/i18n';
+import { resolveAssetUrl } from '../../lib/assets';
 import { BrandLogo } from '../BrandLogo';
 import { auth, db, handleFirestoreError, OperationType, signInWithGoogle } from '../../lib/firebase';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
@@ -306,7 +307,7 @@ export const AgentsTab: React.FC<{
           <div key={ag.id} className="rounded-xl border border-slate-200 bg-white p-5">
             <div className="flex items-center gap-3.5">
               <img
-                src={ag.photoUrl}
+                src={resolveAssetUrl(ag.photoUrl)}
                 alt={ag.name}
                 referrerPolicy="no-referrer"
                 className="h-14 w-14 rounded-full object-cover border border-slate-200"
@@ -1348,7 +1349,7 @@ export const MediaLibraryTab: React.FC<{
         {filtered.map((item) => (
           <div key={item.id} className="overflow-hidden rounded-xl border border-slate-200 bg-white">
             <div className="aspect-[4/3] bg-slate-100">
-              <img src={item.url} alt={item.name} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+              <img src={resolveAssetUrl(item.url)} alt={item.name} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
             </div>
             <div className="p-3">
               <p className="truncate text-xs font-semibold text-[#0B1D3A]">{item.name}</p>

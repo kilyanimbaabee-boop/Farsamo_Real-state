@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import type { Property } from '../shared/types';
 import { formatUsd } from '../lib/i18n';
+import { resolveAssetUrl } from '../lib/assets';
 
 interface MapPoint {
   id: string;
@@ -147,7 +148,7 @@ export const SomaliaMap: React.FC<SomaliaMapProps> = ({
 
       if (pt.imageUrl) {
         const img = document.createElement('img');
-        img.src = pt.imageUrl;
+        img.src = resolveAssetUrl(pt.imageUrl);
         img.alt = pt.title;
         img.className = 'w-full h-24 object-cover rounded';
         wrapper.appendChild(img);

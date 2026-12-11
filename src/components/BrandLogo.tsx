@@ -1,4 +1,5 @@
 import React from 'react';
+import { resolveAssetUrl } from '../lib/assets';
 
 interface BrandLogoProps {
   siteName?: string;
@@ -21,7 +22,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     return (
       <span className="inline-flex items-center gap-3 whitespace-nowrap shrink-0">
         <img
-          src={logoUrl}
+          src={resolveAssetUrl(logoUrl)}
           alt={siteName}
           referrerPolicy="no-referrer"
           className="h-9 w-9 object-contain rounded-md bg-white/95 p-0.5"

@@ -39,6 +39,7 @@ import type {
   Testimonial,
 } from '../../shared/types';
 import { formatUsd } from '../../lib/i18n';
+import { resolveAssetUrl } from '../../lib/assets';
 import { BrandLogo } from '../BrandLogo';
 import { AdminPropertyEditor } from './AdminPropertyEditor';
 import {
@@ -543,7 +544,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <td className="px-4 py-3">
                             <div className="flex items-center gap-3">
                               <img
-                                src={p.images[0]}
+                                src={resolveAssetUrl(p.images[0])}
                                 alt={p.titleEn}
                                 referrerPolicy="no-referrer"
                                 className="h-10 w-14 rounded object-cover shrink-0"

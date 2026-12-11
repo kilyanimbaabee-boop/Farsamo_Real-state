@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { CheckCircle2, MessageCircle, Phone, X } from 'lucide-react';
 import type { Language, Property } from '../shared/types';
 import { UI_TEXT, formatUsd } from '../lib/i18n';
+import { submitPublicInquiry } from '../lib/apiClient';
 
 interface InquiryModalProps {
   property: Property | null;
@@ -41,20 +42,14 @@ export const InquiryModal: React.FC<InquiryModalProps> = ({ property, lang, onCl
     }
     setSubmitting(true);
     try {
-      const res = await fetch('/api/public/inquiries', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          propertyId: property.id,
-          propertyTitle: title,
-          customerName: name.trim(),
-          customerPhone: phone.trim(),
-          customerEmail: email.trim(),
-          message: message.trim(),
-        }),
+      await submitPublicInquiry({
+        propertyId: property.id,
+        propertyTitle: title,
+        customerName: name.trim(),
+        customerPhone: phone.trim(),
+        customerEmail: email.trim(),
+        message: message.trim(),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to send inquiry');
       setSent(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to send inquiry');

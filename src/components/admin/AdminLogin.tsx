@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, KeyRound, Lock, ShieldCheck, UserCheck } from 'lucide-react';
 import type { AdminProfile } from '../../shared/types';
+import { fetchBackendJson, StaticHostingUnavailableError } from '../../lib/apiClient';
 import { BrandLogo } from '../BrandLogo';
 
 interface AdminSession {
@@ -31,17 +32,22 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onSuccess, onExit }) => 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [staticMode, setStaticMode] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const loadAuthStatus = async () => {
     setLoadingStatus(true);
+    setStaticMode(false);
     try {
-      const res = await fetch('/api/auth/status');
-      const data = await res.json();
+      const data = await fetchBackendJson<{ needsInitialSetup: boolean; admins: AdminProfile[] }>('/api/auth/status');
       setNeedsInitialSetup(Boolean(data.needsInitialSetup));
       setAdmins(data.admins || []);
-    } catch {
-      setError('Unable to reach Admin authentication service.');
+    } catch (err) {
+      if (err instanceof StaticHostingUnavailableError) {
+        setStaticMode(true);
+      } else {
+        setError('Unable to reach Admin authentication service.');
+      }
     } finally {
       setLoadingStatus(false);
     }
@@ -127,6 +133,24 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onSuccess, onExit }) => 
 
           {loadingStatus ? (
             <div className="py-10 text-center text-sm text-slate-500">Verifying Admin Office security...</div>
+          ) : staticMode ? (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 space-y-2">
+                <p className="font-bold text-sm text-[#0B1D3A]">Static Hosting Mode (GitHub Pages)</p>
+                <p className="leading-relaxed">
+                  The public FARSAMO REAL ESTATE website (25 Somalia cities &amp; 1,250 listings) is active.
+                  Server-side Administrator login for Abdikhabir &amp; Mohamed requires the Node.js Express backend
+                  (<code className="rounded bg-amber-100 px-1 py-0.5 font-mono-num">npm start</code>).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onExit}
+                className="w-full rounded-lg bg-[#0B1D3A] px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-[#143263] cursor-pointer"
+              >
+                Return to Public Website
+              </button>
+            </div>
           ) : needsInitialSetup ? (
             <form onSubmit={handleBootstrap} className="space-y-4">
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
