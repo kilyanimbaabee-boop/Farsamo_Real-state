@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ImagePlus, MapPin, Save, Trash2, X } from 'lucide-react';
 import type { Agent, City, MediaAsset, Property, PropertyCategory, PropertyStatus, VerificationStatus } from '../../shared/types';
+import { apiUrl } from '../../lib/apiClient';
 import { resolveAssetUrl } from '../../lib/assets';
 import { SomaliaMap } from '../SomaliaMap';
 
@@ -114,7 +115,7 @@ export const AdminPropertyEditor: React.FC<AdminPropertyEditorProps> = ({
           reader.onerror = () => reject(new Error('Failed to read file'));
           reader.readAsDataURL(file);
         });
-        const res = await fetch('/api/admin/media', {
+        const res = await fetch(apiUrl('/api/admin/media'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -183,7 +184,7 @@ export const AdminPropertyEditor: React.FC<AdminPropertyEditorProps> = ({
 
       const url = initialProperty ? `/api/admin/properties/${initialProperty.id}` : '/api/admin/properties';
       const method = initialProperty ? 'PUT' : 'POST';
-      const res = await fetch(url, {
+      const res = await fetch(apiUrl(url), {
         method,
         headers: {
           'Content-Type': 'application/json',

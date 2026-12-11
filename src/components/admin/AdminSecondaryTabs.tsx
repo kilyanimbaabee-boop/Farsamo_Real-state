@@ -14,6 +14,7 @@ import {
   Trash2,
   Upload,
   UserCheck,
+  UserPlus,
   UserX,
 } from 'lucide-react';
 import type {
@@ -23,11 +24,14 @@ import type {
   Agent,
   City,
   Inquiry,
+  ManagedUser,
   MediaAsset,
   Property,
   SiteSettings,
   Testimonial,
+  UserPermission,
 } from '../../shared/types';
+import { apiUrl } from '../../lib/apiClient';
 import { formatUsd } from '../../lib/i18n';
 import { resolveAssetUrl } from '../../lib/assets';
 import { BrandLogo } from '../BrandLogo';
@@ -37,6 +41,7 @@ import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 export interface AdminTabHelpers {
   token: string;
   currentAdmin: string;
+  isSuperAdmin?: boolean;
   notify: (msg: string) => void;
   refreshAll: () => Promise<void>;
 }
@@ -66,7 +71,7 @@ export const AgentsTab: React.FC<{
         reader.onerror = () => reject(new Error('Read failed'));
         reader.readAsDataURL(file);
       });
-      const res = await fetch('/api/admin/media', {
+      const res = await fetch(apiUrl('/api/admin/media'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${helpers.token}` },
         body: JSON.stringify({ name: `Agent-${file.name}`, category: 'agent', dataUrl }),
@@ -82,7 +87,7 @@ export const AgentsTab: React.FC<{
     e.preventDefault();
     if (!editing?.name || !editing.phone) return;
     const isUpdate = Boolean(editing.id);
-    const res = await fetch(isUpdate ? `/api/admin/agents/${editing.id}` : '/api/admin/agents', {
+    const res = await fetch(apiUrl(isUpdate ? `/api/admin/agents/${editing.id}` : '/api/admin/agents'), {
       method: isUpdate ? 'PUT' : 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${helpers.token}` },
       body: JSON.stringify(editing),
@@ -95,7 +100,7 @@ export const AgentsTab: React.FC<{
   };
 
   const toggleActive = async (agent: Agent) => {
-    await fetch(`/api/admin/agents/${agent.id}`, {
+    await fetch(apiUrl(`/api/admin/agents/${agent.id}`), {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${helpers.token}` },
       body: JSON.stringify({ active: !agent.active }),
@@ -105,7 +110,7 @@ export const AgentsTab: React.FC<{
   };
 
   const deleteAgent = async (agent: Agent) => {
-    await fetch(`/api/admin/agents/${agent.id}`, {
+    await fetch(apiUrl(`/api/admin/agents/${agent.id}`), {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${helpers.token}` },
     });
@@ -120,7 +125,7 @@ export const AgentsTab: React.FC<{
 
   const saveAssignments = async () => {
     if (!assigningAgent) return;
-    await fetch(`/api/admin/agents/${assigningAgent.id}`, {
+    await fetch(apiUrl(`/api/admin/agents/${assigningAgent.id}`), {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${helpers.token}` },
       body: JSON.stringify({ assignedPropertyIds: selectedPropIds }),
@@ -376,7 +381,7 @@ export const CitiesTab: React.FC<{
     e.preventDefault();
     if (!editingCity?.name) return;
     const isUpdate = Boolean(editingCity.id);
-    const res = await fetch(isUpdate ? `/api/admin/cities/${editingCity.id}` : '/api/admin/cities', {
+    const res = await fetch(apiUrl(isUpdate ? `/api/admin/cities/${editingCity.id}` : '/api/admin/cities'), {
       method: isUpdate ? 'PUT' : 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${helpers.token}` },
       body: JSON.stringify(editingCity),
@@ -389,7 +394,7 @@ export const CitiesTab: React.FC<{
   };
 
   const deleteCity = async (city: City) => {
-    await fetch(`/api/admin/cities/${city.id}`, {
+    await fetch(apiUrl(`/api/admin/cities/${city.id}`), {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${helpers.token}` },
     });
@@ -401,7 +406,7 @@ export const CitiesTab: React.FC<{
     e.preventDefault();
     if (!activeCity || !newDistrict.trim()) return;
     const updated = Array.from(new Set([...activeCity.districts, newDistrict.trim()]));
-    await fetch(`/api/admin/cities/${activeCity.id}`, {
+    await fetch(apiUrl(`/api/admin/cities/${activeCity.id}`), {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${helpers.token}` },
       body: JSON.stringify({ districts: updated }),
@@ -414,7 +419,7 @@ export const CitiesTab: React.FC<{
   const removeDistrict = async (districtName: string) => {
     if (!activeCity) return;
     const updated = activeCity.districts.filter((d) => d !== districtName);
-    await fetch(`/api/admin/cities/${activeCity.id}`, {
+    await fetch(apiUrl(`/api/admin/cities/${activeCity.id}`), {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${helpers.token}` },
       body: JSON.stringify({ districts: updated }),
@@ -673,7 +678,7 @@ export const InquiriesTab: React.FC<{
   }, [inquiries]);
 
   const updateStatus = async (id: string, status: 'new' | 'contacted' | 'closed') => {
-    await fetch(`/api/admin/inquiries/${id}`, {
+    await fetch(apiUrl(`/api/admin/inquiries/${id}`), {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${helpers.token}` },
       body: JSON.stringify({ status }),
@@ -683,7 +688,7 @@ export const InquiriesTab: React.FC<{
   };
 
   const removeInquiry = async (id: string) => {
-    await fetch(`/api/admin/inquiries/${id}`, {
+    await fetch(apiUrl(`/api/admin/inquiries/${id}`), {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${helpers.token}` },
     });
@@ -814,7 +819,7 @@ export const SettingsEditorTab: React.FC<{
         reader.onerror = () => reject(new Error('Failed'));
         reader.readAsDataURL(file);
       });
-      const res = await fetch('/api/admin/media', {
+      const res = await fetch(apiUrl('/api/admin/media'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${helpers.token}` },
         body: JSON.stringify({ name: `${field}-${file.name}`, category, dataUrl }),
@@ -822,7 +827,7 @@ export const SettingsEditorTab: React.FC<{
       const data = await res.json();
       if (res.ok) {
         setDraft((prev) => ({ ...prev, [field]: data.asset.url }));
-        helpers.notify('Asset uploaded and selected. Click Save Changes to publish.');
+        helpers.notify('Asset uploaded and selected. Click Publish Changes to publish.');
       }
     };
     input.click();
@@ -832,7 +837,7 @@ export const SettingsEditorTab: React.FC<{
     e.preventDefault();
     setSaving(true);
     try {
-      const res = await fetch('/api/admin/settings', {
+      const res = await fetch(apiUrl('/api/admin/settings'), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${helpers.token}` },
         body: JSON.stringify(draft),
@@ -840,6 +845,9 @@ export const SettingsEditorTab: React.FC<{
       if (res.ok) {
         helpers.notify('Website configuration published live.');
         await helpers.refreshAll();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        helpers.notify(err.error || 'Only Super Administrators can update website settings.');
       }
     } finally {
       setSaving(false);
@@ -1279,7 +1287,7 @@ export const MediaLibraryTab: React.FC<{
           r.onerror = () => reject(new Error('Read error'));
           r.readAsDataURL(file);
         });
-        await fetch('/api/admin/media', {
+        await fetch(apiUrl('/api/admin/media'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${helpers.token}` },
           body: JSON.stringify({ name: file.name, category: uploadCat, dataUrl }),
@@ -1294,7 +1302,7 @@ export const MediaLibraryTab: React.FC<{
   };
 
   const deleteAsset = async (id: string) => {
-    await fetch(`/api/admin/media/${id}`, {
+    await fetch(apiUrl(`/api/admin/media/${id}`), {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${helpers.token}` },
     });
@@ -1396,7 +1404,7 @@ export const TestimonialsTab: React.FC<{
     e.preventDefault();
     if (!editing?.name) return;
     const isUpdate = Boolean(editing.id);
-    const res = await fetch(isUpdate ? `/api/admin/testimonials/${editing.id}` : '/api/admin/testimonials', {
+    const res = await fetch(apiUrl(isUpdate ? `/api/admin/testimonials/${editing.id}` : '/api/admin/testimonials'), {
       method: isUpdate ? 'PUT' : 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${helpers.token}` },
       body: JSON.stringify(editing),
@@ -1409,7 +1417,7 @@ export const TestimonialsTab: React.FC<{
   };
 
   const deleteTestimonial = async (id: string) => {
-    await fetch(`/api/admin/testimonials/${id}`, {
+    await fetch(apiUrl(`/api/admin/testimonials/${id}`), {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${helpers.token}` },
     });
@@ -1607,8 +1615,332 @@ export const ReportsTab: React.FC<{
 };
 
 // ---------------------------------------------------------------------------
-// 16 & 17. ADMINISTRATOR ACCOUNTS & SECURITY
+// 16 & 17. ADMINISTRATOR ACCOUNTS & SECURITY + REGISTERED USERS MANAGEMENT
 // ---------------------------------------------------------------------------
+const PERMISSION_LABELS: { key: UserPermission; label: string }[] = [
+  { key: 'properties', label: 'Properties (Add / Edit / Delete)' },
+  { key: 'agents', label: 'Agents Management' },
+  { key: 'cities', label: 'Cities & Districts' },
+  { key: 'inquiries', label: 'Customers & Inquiries' },
+  { key: 'media', label: 'Media Library Uploads' },
+  { key: 'testimonials', label: 'Customer Testimonials' },
+  { key: 'reports', label: 'Reports & Analytics' },
+];
+
+export const UsersManagementTab: React.FC<{
+  users: ManagedUser[];
+  helpers: AdminTabHelpers;
+}> = ({ users, helpers }) => {
+  const [editing, setEditing] = useState<{
+    id?: string;
+    username: string;
+    displayName: string;
+    email: string;
+    password: string;
+    permissions: UserPermission[];
+    active: boolean;
+  } | null>(null);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const togglePerm = (perm: UserPermission) => {
+    if (!editing) return;
+    const has = editing.permissions.includes(perm);
+    setEditing({
+      ...editing,
+      permissions: has ? editing.permissions.filter((p) => p !== perm) : [...editing.permissions, perm],
+    });
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editing) return;
+    setErrorMsg('');
+    setSaving(true);
+    try {
+      const isUpdate = Boolean(editing.id);
+      const res = await fetch(apiUrl(isUpdate ? `/api/admin/users/${editing.id}` : '/api/admin/users'), {
+        method: isUpdate ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${helpers.token}` },
+        body: JSON.stringify(editing),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Failed to save user account.');
+        return;
+      }
+      setEditing(null);
+      helpers.notify(isUpdate ? 'User account updated.' : 'Ordinary user account created.');
+      await helpers.refreshAll();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleActive = async (u: ManagedUser) => {
+    const res = await fetch(apiUrl(`/api/admin/users/${u.id}`), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${helpers.token}` },
+      body: JSON.stringify({ active: !u.active }),
+    });
+    if (res.ok) {
+      helpers.notify(`${u.username} ${!u.active ? 'activated' : 'deactivated'}.`);
+      await helpers.refreshAll();
+    }
+  };
+
+  const deleteUser = async (u: ManagedUser) => {
+    const res = await fetch(apiUrl(`/api/admin/users/${u.id}`), {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${helpers.token}` },
+    });
+    if (res.ok) {
+      helpers.notify(`Deleted user ${u.username}.`);
+      await helpers.refreshAll();
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold text-[#0B1D3A]">Registered Staff &amp; Ordinary Users ({users.length})</h2>
+          <p className="text-xs text-slate-500">
+            Create ordinary user accounts and assign exact feature permissions. Ordinary users can never change site settings, logo, or administrator security.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setErrorMsg('');
+            setEditing({
+              username: '',
+              displayName: '',
+              email: '',
+              password: '',
+              permissions: ['properties', 'inquiries'],
+              active: true,
+            });
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B1D3A] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+        >
+          <UserPlus className="h-4 w-4" />
+          <span>Create Ordinary User</span>
+        </button>
+      </div>
+
+      {editing && (
+        <form onSubmit={handleSave} className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
+          <h3 className="text-base font-bold text-[#0B1D3A]">
+            {editing.id ? `Edit User: ${editing.username}` : 'Create New Ordinary User'}
+          </h3>
+          {errorMsg && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              {errorMsg}
+            </div>
+          )}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Username</label>
+              <input
+                type="text"
+                required
+                disabled={Boolean(editing.id)}
+                placeholder="e.g., halima.staff"
+                value={editing.username}
+                onChange={(e) => setEditing({ ...editing, username: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Full Name</label>
+              <input
+                type="text"
+                required
+                placeholder="e.g., Halima Hassan"
+                value={editing.displayName}
+                onChange={(e) => setEditing({ ...editing, displayName: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Email</label>
+              <input
+                type="email"
+                placeholder="staff@farsamorealestate.so"
+                value={editing.email}
+                onChange={(e) => setEditing({ ...editing, email: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                {editing.id ? 'Reset Password (optional)' : 'Password (min 8 chars)'}
+              </label>
+              <input
+                type="password"
+                required={!editing.id}
+                minLength={editing.id && !editing.password ? undefined : 8}
+                placeholder={editing.id ? 'Leave blank to keep current' : 'Minimum 8 characters'}
+                value={editing.password}
+                onChange={(e) => setEditing({ ...editing, password: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div>
+            <p className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+              Assigned Permissions (Ordinary User)
+            </p>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {PERMISSION_LABELS.map((perm) => (
+                <label
+                  key={perm.key}
+                  className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-[#0B1D3A] cursor-pointer hover:bg-slate-50"
+                >
+                  <input
+                    type="checkbox"
+                    checked={editing.permissions.includes(perm.key)}
+                    onChange={() => togglePerm(perm.key)}
+                  />
+                  <span>{perm.label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4 pt-1">
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#0B1D3A] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editing.active}
+                onChange={(e) => setEditing({ ...editing, active: e.target.checked })}
+              />
+              <span>Account Active</span>
+            </label>
+          </div>
+
+          <div className="flex gap-2">
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-[#0B1D3A] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+            >
+              {saving ? 'Saving...' : editing.id ? 'Update User' : 'Create User'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditing(null)}
+              className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <table className="w-full text-left text-xs">
+          <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+            <tr>
+              <th className="px-4 py-3 font-semibold">User</th>
+              <th className="px-4 py-3 font-semibold">Role</th>
+              <th className="px-4 py-3 font-semibold">Assigned Permissions</th>
+              <th className="px-4 py-3 font-semibold">Status</th>
+              <th className="px-4 py-3 font-semibold">Last Login</th>
+              <th className="px-4 py-3 font-semibold text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {users.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                  No ordinary user accounts created yet. Only Super Administrators (Abdikhabbir &amp; Mohamed) currently have access.
+                </td>
+              </tr>
+            ) : (
+              users.map((u) => (
+                <tr key={u.id} className="hover:bg-slate-50">
+                  <td className="px-4 py-3">
+                    <p className="font-semibold text-[#0B1D3A]">{u.displayName}</p>
+                    <p className="text-[11px] text-slate-500 font-mono-num">
+                      @{u.username} {u.email ? `· ${u.email}` : ''}
+                    </p>
+                  </td>
+                  <td className="px-4 py-3 font-medium text-slate-700">Ordinary User</td>
+                  <td className="px-4 py-3 max-w-xs">
+                    {u.permissions.length === 0 ? (
+                      <span className="text-slate-400">No permissions assigned</span>
+                    ) : (
+                      <div className="flex flex-wrap gap-1">
+                        {u.permissions.map((perm) => (
+                          <span
+                            key={perm}
+                            className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold capitalize text-[#0B1D3A]"
+                          >
+                            {perm}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-4 py-3">
+                    <span
+                      className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                        u.active ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
+                      }`}
+                    >
+                      {u.active ? 'Active' : 'Disabled'}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-slate-500">
+                    {u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : 'Never'}
+                  </td>
+                  <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErrorMsg('');
+                        setEditing({
+                          id: u.id,
+                          username: u.username,
+                          displayName: u.displayName,
+                          email: u.email,
+                          password: '',
+                          permissions: u.permissions,
+                          active: u.active,
+                        });
+                      }}
+                      className="text-[#0B1D3A] font-semibold hover:underline cursor-pointer"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleActive(u)}
+                      className="text-amber-700 font-semibold hover:underline cursor-pointer"
+                    >
+                      {u.active ? 'Disable' : 'Enable'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteUser(u)}
+                      className="text-red-600 font-semibold hover:underline cursor-pointer"
+                    >
+                      Delete
+                    </button>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};
+
 export const SecurityAndAccountsTab: React.FC<{
   mode: 'accounts' | 'security';
   admins: AdminProfile[];
@@ -1617,8 +1949,8 @@ export const SecurityAndAccountsTab: React.FC<{
   helpers: AdminTabHelpers;
   onTokenRefreshed: (newToken: string) => void;
 }> = ({ mode, admins, logs, settings, helpers, onTokenRefreshed }) => {
-  const [targetUsername, setTargetUsername] = useState<'Abdikhabir' | 'Mohamed'>(
-    (helpers.currentAdmin as 'Abdikhabir' | 'Mohamed') || 'Abdikhabir',
+  const [targetUsername, setTargetUsername] = useState<'Abdikhabbir' | 'Mohamed'>(
+    helpers.currentAdmin === 'Mohamed' ? 'Mohamed' : 'Abdikhabbir',
   );
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -1630,7 +1962,7 @@ export const SecurityAndAccountsTab: React.FC<{
     e.preventDefault();
     setStatusMsg('');
     setErrorMsg('');
-    const res = await fetch('/api/auth/change-password', {
+    const res = await fetch(apiUrl('/api/auth/change-password'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${helpers.token}` },
       body: JSON.stringify({ targetUsername, currentPassword, newPassword }),
@@ -1727,10 +2059,10 @@ export const SecurityAndAccountsTab: React.FC<{
         <div className="grid gap-3 sm:grid-cols-3">
           <select
             value={targetUsername}
-            onChange={(e) => setTargetUsername(e.target.value as 'Abdikhabir' | 'Mohamed')}
+            onChange={(e) => setTargetUsername(e.target.value as 'Abdikhabbir' | 'Mohamed')}
             className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
           >
-            <option value="Abdikhabir">Abdikhabir</option>
+            <option value="Abdikhabbir">Abdikhabbir</option>
             <option value="Mohamed">Mohamed</option>
           </select>
           <input

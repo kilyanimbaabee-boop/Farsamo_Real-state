@@ -1,4 +1,5 @@
 import type { Agent, City, Property, SiteSettings, Testimonial } from '../shared/types';
+import { apiUrl } from './apiClient';
 import {
   CATEGORIES,
   INITIAL_AGENTS,
@@ -40,7 +41,7 @@ function getStaticProperties(): Property[] {
 
 async function fetchJsonSafe<T>(url: string, init?: RequestInit): Promise<T | null> {
   try {
-    const res = await fetch(url, init);
+    const res = await fetch(apiUrl(url), init);
     const contentType = res.headers.get('content-type') || '';
     if (!res.ok || !contentType.includes('application/json')) {
       return null;
@@ -200,7 +201,7 @@ export async function submitPublicInquiry(payload: {
   message: string;
 }): Promise<boolean> {
   try {
-    const res = await fetch('/api/public/inquiries', {
+    const res = await fetch(apiUrl('/api/public/inquiries'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

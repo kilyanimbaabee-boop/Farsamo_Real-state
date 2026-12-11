@@ -4,29 +4,26 @@
  */
 
 import React, { useState } from 'react';
+import type { AuthUser } from './shared/types';
+import { apiUrl } from './lib/apiClient';
 import { PublicPlatform } from './components/PublicPlatform';
 import { AdminLogin } from './components/admin/AdminLogin';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 
 interface AdminSession {
   token: string;
-  admin: {
-    username: 'Abdikhabir' | 'Mohamed';
-    displayName: string;
-    role: 'Super Administrator';
-    lastLoginAt: string | null;
-  };
+  user: AuthUser;
 }
 
 export default function App() {
   const [mode, setMode] = useState<'public' | 'admin'>('public');
-  // Bearer session token kept strictly in JS/React memory (never localStorage/sessionStorage)
+  // Bearer JWT session token kept strictly in JS/React memory
   const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
 
   const handleLogout = async () => {
     if (adminSession?.token) {
       try {
-        await fetch('/api/auth/logout', {
+        await fetch(apiUrl('/api/auth/logout'), {
           method: 'POST',
           headers: { Authorization: `Bearer ${adminSession.token}` },
         });
@@ -50,7 +47,7 @@ export default function App() {
     return (
       <AdminDashboard
         token={adminSession.token}
-        admin={adminSession.admin}
+        user={adminSession.user}
         onTokenRefreshed={(newToken) =>
           setAdminSession((prev) => (prev ? { ...prev, token: newToken } : null))
         }

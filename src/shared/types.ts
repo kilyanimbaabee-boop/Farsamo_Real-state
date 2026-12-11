@@ -179,8 +179,49 @@ export interface SiteSettings {
   popularCitySlugs: string[];
 }
 
+export type UserRole = 'super_admin' | 'user';
+
+export type UserPermission =
+  | 'properties'
+  | 'agents'
+  | 'cities'
+  | 'inquiries'
+  | 'media'
+  | 'testimonials'
+  | 'reports';
+
+export interface AuthUser {
+  username: string;
+  displayName: string;
+  role: UserRole;
+  roleLabel: string;
+  permissions: UserPermission[];
+  isSuperAdmin: boolean;
+  lastLoginAt: string | null;
+}
+
+export interface ManagedUser {
+  id: string;
+  username: string;
+  displayName: string;
+  email: string;
+  role: 'user';
+  permissions: UserPermission[];
+  active: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+  createdBy: string;
+}
+
+export interface UploadedFileBlob {
+  fileName: string;
+  mimeType: string;
+  base64: string;
+  createdAt: string;
+}
+
 export interface AdminProfile {
-  username: 'Abdikhabir' | 'Mohamed';
+  username: 'Abdikhabbir' | 'Mohamed';
   displayName: string;
   role: 'Super Administrator';
   hasPasswordSet: boolean;
@@ -204,6 +245,7 @@ export interface AdminOverviewStats {
   totalInquiries: number;
   unreadInquiries: number;
   totalMedia: number;
+  totalUsers?: number;
   categoryBreakdown: { category: string; count: number }[];
   topCities: { cityName: string; slug: string; rent: number; sale: number; total: number }[];
   recentActivities: ActivityLog[];

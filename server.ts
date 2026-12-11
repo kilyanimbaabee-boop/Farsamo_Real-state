@@ -1,43 +1,58 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import dotenv from 'dotenv';
+import jwt from 'jsonwebtoken';
 import type {
   AdminOverviewStats,
   AdminProfile,
   Agent,
+  AuthUser,
   City,
+  ManagedUser,
   MediaAsset,
   Property,
   PropertyCategory,
   Testimonial,
+  UserPermission,
+  UserRole,
 } from './src/shared/types.ts';
 import {
+  ALL_USER_PERMISSIONS,
   UPLOADS_DIR,
   getDatabase,
-  hashPassword,
+  hashPasswordBcrypt,
+  initDatabase,
+  isPostgresEnabled,
   logActivity,
   saveDatabase,
-  verifyPassword,
+  verifyPasswordHash,
+  type StoredManagedUser,
+  type SuperAdminUsername,
 } from './server/store.ts';
 import { CATEGORIES } from './server/seedData.ts';
 
 dotenv.config();
 
-const PORT = 3000;
-const SESSION_SECRET = process.env['SESSION_SECRET']?.trim() || crypto.randomBytes(32).toString('hex');
+const PORT = Number(process.env['PORT']) || 3000;
+const JWT_SECRET =
+  process.env['JWT_SECRET']?.trim() ||
+  process.env['SESSION_SECRET']?.trim() ||
+  crypto.randomBytes(32).toString('hex');
 
-interface AdminSessionPayload {
-  username: 'Abdikhabir' | 'Mohamed';
-  role: 'Super Administrator';
+interface JwtTokenPayload extends jwt.JwtPayload {
+  sub: string;
+  username: string;
+  role: UserRole;
   sessionVersion: number;
   jti: string;
-  exp: number;
 }
 
 interface AuthedRequest extends Request {
-  admin?: AdminSessionPayload;
+  authUser?: AuthUser;
+  tokenJti?: string;
 }
 
 const revokedTokens = new Set<string>();
@@ -45,59 +60,130 @@ const failedLoginMap = new Map<string, { count: number; lockUntil: number; first
 
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCK_DURATION_MS = 15 * 60 * 1000;
-const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const JWT_EXPIRES_IN = '8h';
 
-function signSessionToken(payload: AdminSessionPayload): string {
-  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
-  return `${encoded}.${sig}`;
+function buildAllowedOrigins(): Set<string> {
+  const origins = new Set<string>([
+    'https://kilyanimbaabee-boop.github.io',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+  ]);
+
+  const appUrl = process.env['APP_URL']?.trim();
+  if (appUrl && appUrl !== 'MY_APP_URL') {
+    try {
+      origins.add(new URL(appUrl).origin);
+    } catch {
+      // ignore invalid URL
+    }
+  }
+
+  const extra = process.env['CORS_ORIGINS']?.trim();
+  if (extra) {
+    for (const part of extra.split(',')) {
+      const cleaned = part.trim().replace(/\/+$/, '');
+      if (cleaned) origins.add(cleaned);
+    }
+  }
+
+  return origins;
 }
 
-function verifySessionToken(token: string): AdminSessionPayload | null {
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [encoded, sig] = parts;
-  if (!encoded || !sig) return null;
+function signJwtToken(claims: {
+  sub: string;
+  username: string;
+  role: UserRole;
+  sessionVersion: number;
+}): string {
+  const jti = crypto.randomBytes(16).toString('hex');
+  return jwt.sign(
+    {
+      sub: claims.sub,
+      username: claims.username,
+      role: claims.role,
+      sessionVersion: claims.sessionVersion,
+      jti,
+    },
+    JWT_SECRET,
+    { algorithm: 'HS256', expiresIn: JWT_EXPIRES_IN },
+  );
+}
 
-  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expectedSig);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+function resolveCanonicalAdmin(input: string): SuperAdminUsername | null {
+  const clean = input.trim().toLowerCase();
+  if (clean === 'abdikhabbir' || clean === 'abdikhabir') return 'Abdikhabbir';
+  if (clean === 'mohamed') return 'Mohamed';
+  return null;
+}
 
+function verifyJwtSession(token: string): { authUser: AuthUser; jti: string } | null {
   try {
-    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as AdminSessionPayload;
-    if (!parsed || (parsed.username !== 'Abdikhabir' && parsed.username !== 'Mohamed')) return null;
-    if (Date.now() > parsed.exp) return null;
-    if (revokedTokens.has(parsed.jti)) return null;
+    const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }) as JwtTokenPayload;
+    if (!decoded || !decoded.jti || !decoded.username || !decoded.role) return null;
+    if (revokedTokens.has(decoded.jti)) return null;
 
     const db = getDatabase();
-    const admin = db.admins[parsed.username];
-    if (!admin || admin.sessionVersion !== parsed.sessionVersion) return null;
 
-    return parsed;
+    if (decoded.role === 'super_admin') {
+      const canonical = resolveCanonicalAdmin(decoded.username);
+      if (!canonical) return null;
+      const admin = db.admins[canonical];
+      if (!admin || admin.sessionVersion !== decoded.sessionVersion) return null;
+
+      return {
+        jti: decoded.jti,
+        authUser: {
+          username: canonical,
+          displayName: admin.displayName,
+          role: 'super_admin',
+          roleLabel: 'Super Administrator',
+          permissions: [...ALL_USER_PERMISSIONS],
+          isSuperAdmin: true,
+          lastLoginAt: admin.lastLoginAt,
+        },
+      };
+    }
+
+    if (decoded.role === 'user') {
+      const user = db.users.find((u) => u.id === decoded.sub || u.username.toLowerCase() === decoded.username.toLowerCase());
+      if (!user || !user.active || user.sessionVersion !== decoded.sessionVersion) return null;
+
+      return {
+        jti: decoded.jti,
+        authUser: {
+          username: user.username,
+          displayName: user.displayName,
+          role: 'user',
+          roleLabel: 'Standard User',
+          permissions: user.permissions.filter((p) => ALL_USER_PERMISSIONS.includes(p)),
+          isSuperAdmin: false,
+          lastLoginAt: user.lastLoginAt,
+        },
+      };
+    }
+
+    return null;
   } catch {
     return null;
   }
 }
 
-function getEnvPassword(username: 'Abdikhabir' | 'Mohamed'): string | undefined {
-  const key = username === 'Abdikhabir' ? 'ADMIN_ABDIKHABIR_PASSWORD' : 'ADMIN_MOHAMED_PASSWORD';
-  const val = process.env[key];
+function getEnvAdminPassword(username: SuperAdminUsername): string | undefined {
+  if (username === 'Abdikhabbir') {
+    const val = process.env['ADMIN_ABDIKHABBIR_PASSWORD'] || process.env['ADMIN_ABDIKHABIR_PASSWORD'];
+    return val && val.trim().length > 0 ? val.trim() : undefined;
+  }
+  const val = process.env['ADMIN_MOHAMED_PASSWORD'];
   return val && val.trim().length > 0 ? val.trim() : undefined;
 }
 
-function isAdminConfigured(username: 'Abdikhabir' | 'Mohamed'): boolean {
-  if (getEnvPassword(username)) return true;
+function isAdminConfigured(username: SuperAdminUsername): boolean {
+  if (getEnvAdminPassword(username)) return true;
   const db = getDatabase();
   const acct = db.admins[username];
-  return Boolean(acct.passwordHash && acct.passwordSalt);
-}
-
-function resolveCanonicalUsername(input: string): 'Abdikhabir' | 'Mohamed' | null {
-  const clean = input.trim().toLowerCase();
-  if (clean === 'abdikhabir') return 'Abdikhabir';
-  if (clean === 'mohamed') return 'Mohamed';
-  return null;
+  return Boolean(acct?.passwordHash);
 }
 
 function getClientKey(req: Request, username: string): string {
@@ -106,20 +192,52 @@ function getClientKey(req: Request, username: string): string {
   return `${username.toLowerCase()}::${ip}`;
 }
 
-function requireAdminAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Authentication required. Please log in to the Admin Office.' });
     return;
   }
   const token = authHeader.slice('Bearer '.length).trim();
-  const payload = verifySessionToken(token);
-  if (!payload) {
-    res.status(401).json({ error: 'Invalid or expired session. Please log in again.' });
+  const verified = verifyJwtSession(token);
+  if (!verified) {
+    res.status(401).json({ error: 'Invalid or expired session token. Please log in again.' });
     return;
   }
-  req.admin = payload;
+  req.authUser = verified.authUser;
+  req.tokenJti = verified.jti;
   next();
+}
+
+function requireSuperAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
+  if (!req.authUser || !req.authUser.isSuperAdmin || req.authUser.role !== 'super_admin') {
+    res.status(403).json({
+      error: 'Super Administrator privileges (Abdikhabbir or Mohamed) are required for this action.',
+    });
+    return;
+  }
+  next();
+}
+
+function requireAnyPermission(...allowed: UserPermission[]) {
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    if (!req.authUser) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (req.authUser.isSuperAdmin) {
+      next();
+      return;
+    }
+    const hasPerm = allowed.some((perm) => req.authUser!.permissions.includes(perm));
+    if (!hasPerm) {
+      res.status(403).json({
+        error: `Access denied. Your account does not have permission (${allowed.join(' / ')}).`,
+      });
+      return;
+    }
+    next();
+  };
 }
 
 function sanitizeSvg(rawSvg: string): string {
@@ -133,9 +251,36 @@ function isSafeString(val: unknown, maxLen = 500): val is string {
   return typeof val === 'string' && val.trim().length > 0 && val.length <= maxLen;
 }
 
+function sanitizePermissions(input: unknown): UserPermission[] {
+  if (!Array.isArray(input)) return [];
+  const validSet = new Set<UserPermission>(ALL_USER_PERMISSIONS);
+  const result: UserPermission[] = [];
+  for (const item of input) {
+    if (typeof item === 'string' && validSet.has(item as UserPermission) && !result.includes(item as UserPermission)) {
+      result.push(item as UserPermission);
+    }
+  }
+  return result;
+}
+
+function toPublicManagedUser(u: StoredManagedUser): ManagedUser {
+  return {
+    id: u.id,
+    username: u.username,
+    displayName: u.displayName,
+    email: u.email,
+    role: 'user',
+    permissions: u.permissions,
+    active: u.active,
+    createdAt: u.createdAt,
+    lastLoginAt: u.lastLoginAt,
+    createdBy: u.createdBy,
+  };
+}
+
 function buildAdminProfiles(): AdminProfile[] {
   const db = getDatabase();
-  return (['Abdikhabir', 'Mohamed'] as const).map((username) => {
+  return (['Abdikhabbir', 'Mohamed'] as const).map((username) => {
     const a = db.admins[username];
     return {
       username,
@@ -156,23 +301,73 @@ function slugify(input: string): string {
 }
 
 async function startServer() {
+  await initDatabase();
+
   const app = express();
   app.set('trust proxy', 1);
+
+  const allowedOrigins = buildAllowedOrigins();
+  app.use(
+    cors({
+      origin(origin, callback) {
+        if (!origin) {
+          callback(null, true);
+          return;
+        }
+        const normalized = origin.replace(/\/+$/, '');
+        if (allowedOrigins.has(normalized)) {
+          callback(null, true);
+          return;
+        }
+        callback(new Error(`Origin ${origin} not allowed by CORS`));
+      },
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization'],
+      credentials: false,
+      maxAge: 86400,
+    }),
+  );
+
   app.use(express.json({ limit: '8mb' }));
 
-  // Serve uploaded media files safely
+  // Health Check endpoint for Render / uptime monitors
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      status: 'healthy',
+      service: 'farsamo-real-estate-api',
+      database: isPostgresEnabled() ? 'postgresql' : 'json-file',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Serve uploaded media files safely (disk cache + PostgreSQL/DB binary fallback)
   app.get('/uploads/:filename', (req, res) => {
     const filename = path.basename(String(req.params.filename || ''));
     if (!/^[a-zA-Z0-9_.\-]+$/.test(filename)) {
       res.status(400).json({ error: 'Invalid filename' });
       return;
     }
+
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+
     const resolved = path.resolve(UPLOADS_DIR, filename);
-    if (!resolved.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(resolved)) {
-      res.status(404).json({ error: 'File not found' });
+    if (resolved.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
+      res.sendFile(resolved);
       return;
     }
-    res.sendFile(resolved);
+
+    const db = getDatabase();
+    const storedBlob = db.uploadedFiles[filename];
+    if (storedBlob && storedBlob.base64) {
+      const buffer = Buffer.from(storedBlob.base64, 'base64');
+      res.setHeader('Content-Type', storedBlob.mimeType || 'application/octet-stream');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.send(buffer);
+      return;
+    }
+
+    res.status(404).json({ error: 'File not found' });
   });
 
   // ---------------------------------------------------------------------------
@@ -392,28 +587,33 @@ async function startServer() {
   });
 
   // ---------------------------------------------------------------------------
-  // ADMIN AUTH ROUTES (Strictly Abdikhabir & Mohamed only, zero public registration)
+  // AUTH ROUTES (Super Admins: Abdikhabbir & Mohamed + Managed Ordinary Users)
+  // Zero public self-registration
   // ---------------------------------------------------------------------------
   app.get('/api/auth/status', (_req, res) => {
-    const abdikhabirSet = isAdminConfigured('Abdikhabir');
+    const abdikhabbirSet = isAdminConfigured('Abdikhabbir');
     const mohamedSet = isAdminConfigured('Mohamed');
     res.json({
-      needsInitialSetup: !abdikhabirSet || !mohamedSet,
+      needsInitialSetup: !abdikhabbirSet || !mohamedSet,
       admins: buildAdminProfiles(),
+      database: isPostgresEnabled() ? 'postgresql' : 'json-file',
     });
   });
 
   app.post('/api/auth/bootstrap', async (req, res) => {
-    const abdikhabirSet = isAdminConfigured('Abdikhabir');
+    const abdikhabbirSet = isAdminConfigured('Abdikhabbir');
     const mohamedSet = isAdminConfigured('Mohamed');
-    if (abdikhabirSet && mohamedSet) {
+    if (abdikhabbirSet && mohamedSet) {
       res.status(403).json({ error: 'Administrator accounts are already initialized.' });
       return;
     }
 
-    const { abdikhabirPassword, mohamedPassword } = req.body || {};
-    if (!abdikhabirSet && (!isSafeString(abdikhabirPassword, 128) || abdikhabirPassword.trim().length < 8)) {
-      res.status(400).json({ error: 'Abdikhabir password must be at least 8 characters.' });
+    const body = req.body || {};
+    const abdikhabbirPassword = body.abdikhabbirPassword ?? body.abdikhabirPassword;
+    const mohamedPassword = body.mohamedPassword;
+
+    if (!abdikhabbirSet && (!isSafeString(abdikhabbirPassword, 128) || abdikhabbirPassword.trim().length < 8)) {
+      res.status(400).json({ error: 'Abdikhabbir password must be at least 8 characters.' });
       return;
     }
     if (!mohamedSet && (!isSafeString(mohamedPassword, 128) || mohamedPassword.trim().length < 8)) {
@@ -422,18 +622,16 @@ async function startServer() {
     }
 
     const db = getDatabase();
-    if (!abdikhabirSet && typeof abdikhabirPassword === 'string') {
-      const { hash, salt } = hashPassword(abdikhabirPassword.trim());
-      db.admins.Abdikhabir.passwordHash = hash;
-      db.admins.Abdikhabir.passwordSalt = salt;
+    if (!abdikhabbirSet && typeof abdikhabbirPassword === 'string') {
+      db.admins.Abdikhabbir.passwordHash = await hashPasswordBcrypt(abdikhabbirPassword.trim());
+      db.admins.Abdikhabbir.passwordSalt = null;
     }
     if (!mohamedSet && typeof mohamedPassword === 'string') {
-      const { hash, salt } = hashPassword(mohamedPassword.trim());
-      db.admins.Mohamed.passwordHash = hash;
-      db.admins.Mohamed.passwordSalt = salt;
+      db.admins.Mohamed.passwordHash = await hashPasswordBcrypt(mohamedPassword.trim());
+      db.admins.Mohamed.passwordSalt = null;
     }
 
-    logActivity('Security', 'Initialized Super Administrator credentials', 'Abdikhabir & Mohamed');
+    logActivity('Security', 'Initialized Super Administrator credentials (bcrypt)', 'Abdikhabbir & Mohamed');
     await saveDatabase();
 
     res.json({
@@ -449,9 +647,11 @@ async function startServer() {
       return;
     }
 
-    const canonical = resolveCanonicalUsername(username);
-    const key = getClientKey(req, canonical || username);
+    const cleanUsername = username.trim();
+    const canonicalAdmin = resolveCanonicalAdmin(cleanUsername);
+    const key = getClientKey(req, canonicalAdmin || cleanUsername);
     const attempt = failedLoginMap.get(key);
+
     if (attempt && attempt.lockUntil > Date.now()) {
       const waitMinutes = Math.ceil((attempt.lockUntil - Date.now()) / 60000);
       res.status(429).json({
@@ -460,34 +660,9 @@ async function startServer() {
       return;
     }
 
-    if (!canonical) {
-      const nextCount = (attempt?.count || 0) + 1;
-      failedLoginMap.set(key, {
-        count: nextCount,
-        firstAttemptAt: attempt?.firstAttemptAt || Date.now(),
-        lockUntil: nextCount >= MAX_LOGIN_ATTEMPTS ? Date.now() + LOCK_DURATION_MS : 0,
-      });
-      res.status(401).json({ error: 'Invalid administrator credentials.' });
-      return;
-    }
-
     const db = getDatabase();
-    const adminAcct = db.admins[canonical];
-    const envPass = getEnvPassword(canonical);
-    let valid = false;
 
-    if (envPass) {
-      const a = Buffer.from(password.trim(), 'utf8');
-      const b = Buffer.from(envPass, 'utf8');
-      valid = a.length === b.length && crypto.timingSafeEqual(a, b);
-    } else if (adminAcct.passwordHash && adminAcct.passwordSalt) {
-      valid = verifyPassword(password.trim(), adminAcct.passwordHash, adminAcct.passwordSalt);
-    } else {
-      res.status(403).json({ error: 'Administrator passwords have not been claimed yet.' });
-      return;
-    }
-
-    if (!valid) {
+    const recordFailedAttempt = () => {
       const now = Date.now();
       const withinWindow = attempt && now - attempt.firstAttemptAt < LOCK_DURATION_MS;
       const nextCount = withinWindow ? attempt.count + 1 : 1;
@@ -500,61 +675,135 @@ async function startServer() {
       res.status(401).json({
         error:
           remaining > 0
-            ? `Invalid administrator credentials. ${remaining} attempt(s) remaining.`
+            ? `Invalid credentials. ${remaining} attempt(s) remaining.`
             : 'Account temporarily locked for 15 minutes due to repeated failed logins.',
+      });
+    };
+
+    // 1. Check Authorized Super Administrators (Abdikhabbir & Mohamed)
+    if (canonicalAdmin) {
+      const adminAcct = db.admins[canonicalAdmin];
+      const envPass = getEnvAdminPassword(canonicalAdmin);
+      let valid = false;
+
+      if (envPass) {
+        const a = Buffer.from(password.trim(), 'utf8');
+        const b = Buffer.from(envPass, 'utf8');
+        valid = a.length === b.length && crypto.timingSafeEqual(a, b);
+      } else if (adminAcct.passwordHash) {
+        valid = await verifyPasswordHash(password.trim(), adminAcct.passwordHash, adminAcct.passwordSalt);
+        // Transparently upgrade legacy scrypt hash to bcrypt on valid sign-in
+        if (valid && !adminAcct.passwordHash.startsWith('$2')) {
+          adminAcct.passwordHash = await hashPasswordBcrypt(password.trim());
+          adminAcct.passwordSalt = null;
+        }
+      } else {
+        res.status(403).json({ error: 'Administrator passwords have not been claimed yet.' });
+        return;
+      }
+
+      if (!valid) {
+        recordFailedAttempt();
+        return;
+      }
+
+      failedLoginMap.delete(key);
+      adminAcct.lastLoginAt = new Date().toISOString();
+      logActivity(canonicalAdmin, 'Signed into Admin Office', 'Super Administrator Session');
+      await saveDatabase();
+
+      const token = signJwtToken({
+        sub: `admin:${canonicalAdmin}`,
+        username: canonicalAdmin,
+        role: 'super_admin',
+        sessionVersion: adminAcct.sessionVersion,
+      });
+
+      const authUser: AuthUser = {
+        username: canonicalAdmin,
+        displayName: adminAcct.displayName,
+        role: 'super_admin',
+        roleLabel: 'Super Administrator',
+        permissions: [...ALL_USER_PERMISSIONS],
+        isSuperAdmin: true,
+        lastLoginAt: adminAcct.lastLoginAt,
+      };
+
+      res.json({
+        token,
+        user: authUser,
+        admin: {
+          username: canonicalAdmin,
+          displayName: adminAcct.displayName,
+          role: adminAcct.role,
+          lastLoginAt: adminAcct.lastLoginAt,
+        },
       });
       return;
     }
 
+    // 2. Check Ordinary User accounts created by Super Administrators
+    const managedUser = db.users.find((u) => u.username.toLowerCase() === cleanUsername.toLowerCase());
+    if (!managedUser) {
+      recordFailedAttempt();
+      return;
+    }
+
+    if (!managedUser.active) {
+      res.status(403).json({ error: 'This user account has been deactivated by a Super Administrator.' });
+      return;
+    }
+
+    const validUserPass = await verifyPasswordHash(password.trim(), managedUser.passwordHash);
+    if (!validUserPass) {
+      recordFailedAttempt();
+      return;
+    }
+
     failedLoginMap.delete(key);
-    adminAcct.lastLoginAt = new Date().toISOString();
-    logActivity(canonical, 'Signed into Admin Office', 'Admin Session');
+    managedUser.lastLoginAt = new Date().toISOString();
+    logActivity(managedUser.username, 'Signed into Admin Office', 'Standard User Session');
     await saveDatabase();
 
-    const token = signSessionToken({
-      username: canonical,
-      role: 'Super Administrator',
-      sessionVersion: adminAcct.sessionVersion,
-      jti: crypto.randomBytes(16).toString('hex'),
-      exp: Date.now() + SESSION_TTL_MS,
+    const token = signJwtToken({
+      sub: managedUser.id,
+      username: managedUser.username,
+      role: 'user',
+      sessionVersion: managedUser.sessionVersion,
     });
+
+    const authUser: AuthUser = {
+      username: managedUser.username,
+      displayName: managedUser.displayName,
+      role: 'user',
+      roleLabel: 'Standard User',
+      permissions: managedUser.permissions,
+      isSuperAdmin: false,
+      lastLoginAt: managedUser.lastLoginAt,
+    };
 
     res.json({
       token,
-      admin: {
-        username: canonical,
-        displayName: adminAcct.displayName,
-        role: adminAcct.role,
-        lastLoginAt: adminAcct.lastLoginAt,
-      },
+      user: authUser,
     });
   });
 
-  app.get('/api/auth/me', requireAdminAuth, (req: AuthedRequest, res) => {
-    const db = getDatabase();
-    const acct = db.admins[req.admin!.username];
-    res.json({
-      admin: {
-        username: acct.username,
-        displayName: acct.displayName,
-        role: acct.role,
-        lastLoginAt: acct.lastLoginAt,
-      },
-    });
+  app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+    res.json({ user: req.authUser });
   });
 
-  app.post('/api/auth/logout', requireAdminAuth, async (req: AuthedRequest, res) => {
-    if (req.admin?.jti) {
-      revokedTokens.add(req.admin.jti);
+  app.post('/api/auth/logout', requireAuth, async (req: AuthedRequest, res) => {
+    if (req.tokenJti) {
+      revokedTokens.add(req.tokenJti);
     }
-    logActivity(req.admin!.username, 'Logged out of Admin Office', 'Admin Session');
+    logActivity(req.authUser!.username, 'Logged out of Admin Office', req.authUser!.roleLabel);
     await saveDatabase();
     res.json({ ok: true });
   });
 
-  app.post('/api/auth/change-password', requireAdminAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/auth/change-password', requireAuth, requireSuperAdmin, async (req: AuthedRequest, res) => {
     const { currentPassword, newPassword, targetUsername } = req.body || {};
-    const target = resolveCanonicalUsername(targetUsername || req.admin!.username);
+    const target = resolveCanonicalAdmin(targetUsername || req.authUser!.username);
     if (!target) {
       res.status(400).json({ error: 'Invalid administrator account.' });
       return;
@@ -563,14 +812,20 @@ async function startServer() {
       res.status(400).json({ error: 'New password must be at least 8 characters.' });
       return;
     }
-    if (getEnvPassword(target)) {
+    if (getEnvAdminPassword(target)) {
       res.status(400).json({ error: `Password for ${target} is managed by server environment configuration.` });
       return;
     }
 
     const db = getDatabase();
-    const actingAcct = db.admins[req.admin!.username];
-    const actingEnvPass = getEnvPassword(req.admin!.username);
+    const actingUsername = resolveCanonicalAdmin(req.authUser!.username);
+    if (!actingUsername) {
+      res.status(403).json({ error: 'Super Administrator session required.' });
+      return;
+    }
+
+    const actingAcct = db.admins[actingUsername];
+    const actingEnvPass = getEnvAdminPassword(actingUsername);
     if (!isSafeString(currentPassword, 128)) {
       res.status(400).json({ error: 'Current password verification is required.' });
       return;
@@ -581,8 +836,8 @@ async function startServer() {
       const a = Buffer.from(currentPassword.trim());
       const b = Buffer.from(actingEnvPass);
       verified = a.length === b.length && crypto.timingSafeEqual(a, b);
-    } else if (actingAcct.passwordHash && actingAcct.passwordSalt) {
-      verified = verifyPassword(currentPassword.trim(), actingAcct.passwordHash, actingAcct.passwordSalt);
+    } else if (actingAcct.passwordHash) {
+      verified = await verifyPasswordHash(currentPassword.trim(), actingAcct.passwordHash, actingAcct.passwordSalt);
     }
 
     if (!verified) {
@@ -591,22 +846,20 @@ async function startServer() {
     }
 
     const targetAcct = db.admins[target];
-    const { hash, salt } = hashPassword(newPassword.trim());
-    targetAcct.passwordHash = hash;
-    targetAcct.passwordSalt = salt;
+    targetAcct.passwordHash = await hashPasswordBcrypt(newPassword.trim());
+    targetAcct.passwordSalt = null;
     targetAcct.sessionVersion += 1;
 
-    logActivity(req.admin!.username, 'Updated administrator password', target);
+    logActivity(actingUsername, 'Updated administrator password (bcrypt)', target);
     await saveDatabase();
 
     let freshToken: string | undefined;
-    if (target === req.admin!.username) {
-      freshToken = signSessionToken({
+    if (target === actingUsername) {
+      freshToken = signJwtToken({
+        sub: `admin:${target}`,
         username: target,
-        role: 'Super Administrator',
+        role: 'super_admin',
         sessionVersion: targetAcct.sessionVersion,
-        jti: crypto.randomBytes(16).toString('hex'),
-        exp: Date.now() + SESSION_TTL_MS,
       });
     }
 
@@ -614,11 +867,11 @@ async function startServer() {
   });
 
   // ---------------------------------------------------------------------------
-  // PROTECTED ADMIN ROUTES (/api/admin/*)
+  // PROTECTED ADMIN / OFFICE ROUTES (/api/admin/*)
   // ---------------------------------------------------------------------------
-  app.use('/api/admin', requireAdminAuth);
+  app.use('/api/admin', requireAuth);
 
-  app.get('/api/admin/overview', (_req, res) => {
+  app.get('/api/admin/overview', (req: AuthedRequest, res) => {
     const db = getDatabase();
     const props = db.properties;
 
@@ -681,12 +934,16 @@ async function startServer() {
       activeAgents: db.agents.filter((a) => a.active).length,
       totalCities: db.cities.length,
       totalDistricts,
-      totalInquiries: db.inquiries.length,
-      unreadInquiries: db.inquiries.filter((i) => i.status === 'new').length,
+      totalInquiries: req.authUser!.isSuperAdmin || req.authUser!.permissions.includes('inquiries') ? db.inquiries.length : 0,
+      unreadInquiries:
+        req.authUser!.isSuperAdmin || req.authUser!.permissions.includes('inquiries')
+          ? db.inquiries.filter((i) => i.status === 'new').length
+          : 0,
       totalMedia: db.media.length,
+      totalUsers: req.authUser!.isSuperAdmin ? db.users.length : undefined,
       categoryBreakdown: Array.from(categoryMap.entries()).map(([category, count]) => ({ category, count })),
       topCities: Array.from(cityMap.values()).sort((a, b) => b.total - a.total).slice(0, 10),
-      recentActivities: db.activities.slice(0, 15),
+      recentActivities: req.authUser!.isSuperAdmin ? db.activities.slice(0, 15) : [],
       latestProperties: [...props].sort((a, b) => b.publishedAt.localeCompare(a.publishedAt)).slice(0, 8),
     };
 
@@ -694,7 +951,7 @@ async function startServer() {
   });
 
   // Properties CRUD
-  app.post('/api/admin/properties', async (req: AuthedRequest, res) => {
+  app.post('/api/admin/properties', requireAnyPermission('properties'), async (req: AuthedRequest, res) => {
     const body = req.body || {};
     const db = getDatabase();
     const city = db.cities.find((c) => c.slug === body.citySlug) || db.cities[0];
@@ -760,12 +1017,12 @@ async function startServer() {
       db.settings.featuredPropertyIds.unshift(newProp.id);
     }
 
-    logActivity(req.admin!.username, 'Created property listing', newProp.titleEn);
+    logActivity(req.authUser!.username, 'Created property listing', newProp.titleEn);
     await saveDatabase();
     res.status(201).json({ property: newProp });
   });
 
-  app.put('/api/admin/properties/:id', async (req: AuthedRequest, res) => {
+  app.put('/api/admin/properties/:id', requireAnyPermission('properties'), async (req: AuthedRequest, res) => {
     const db = getDatabase();
     const prop = db.properties.find((p) => p.id === req.params.id);
     if (!prop) {
@@ -809,14 +1066,23 @@ async function startServer() {
       if (body.verificationStatus === 'verified') prop.isDemo = false;
     }
     if (typeof body.isDemo === 'boolean') prop.isDemo = body.isDemo;
-    if (typeof body.featured === 'boolean') prop.featured = body.featured;
+    if (typeof body.featured === 'boolean') {
+      prop.featured = body.featured;
+      if (body.featured) {
+        if (!db.settings.featuredPropertyIds.includes(prop.id)) {
+          db.settings.featuredPropertyIds.unshift(prop.id);
+        }
+      } else {
+        db.settings.featuredPropertyIds = db.settings.featuredPropertyIds.filter((fid) => fid !== prop.id);
+      }
+    }
 
-    logActivity(req.admin!.username, 'Updated property listing', prop.titleEn);
+    logActivity(req.authUser!.username, 'Updated property listing', prop.titleEn);
     await saveDatabase();
     res.json({ property: prop });
   });
 
-  app.delete('/api/admin/properties/:id', async (req: AuthedRequest, res) => {
+  app.delete('/api/admin/properties/:id', requireAnyPermission('properties'), async (req: AuthedRequest, res) => {
     const db = getDatabase();
     const idx = db.properties.findIndex((p) => p.id === req.params.id);
     if (idx === -1) {
@@ -825,13 +1091,13 @@ async function startServer() {
     }
     const [removed] = db.properties.splice(idx, 1);
     db.settings.featuredPropertyIds = db.settings.featuredPropertyIds.filter((id) => id !== removed.id);
-    logActivity(req.admin!.username, 'Deleted property listing', removed.titleEn);
+    logActivity(req.authUser!.username, 'Deleted property listing', removed.titleEn);
     await saveDatabase();
     res.json({ ok: true });
   });
 
   // Agents CRUD
-  app.get('/api/admin/agents', (_req, res) => {
+  app.get('/api/admin/agents', requireAnyPermission('agents', 'properties'), (_req, res) => {
     const db = getDatabase();
     const counts = new Map<string, number>();
     for (const p of db.properties) {
@@ -842,7 +1108,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/agents', async (req: AuthedRequest, res) => {
+  app.post('/api/admin/agents', requireAnyPermission('agents'), async (req: AuthedRequest, res) => {
     const body = req.body || {};
     if (!isSafeString(body.name, 120) || !isSafeString(body.phone, 40)) {
       res.status(400).json({ error: 'Agent full name and phone number are required.' });
@@ -865,12 +1131,12 @@ async function startServer() {
       active: body.active !== false,
     };
     db.agents.push(newAgent);
-    logActivity(req.admin!.username, 'Added real estate agent', newAgent.name);
+    logActivity(req.authUser!.username, 'Added real estate agent', newAgent.name);
     await saveDatabase();
     res.status(201).json({ agent: newAgent });
   });
 
-  app.put('/api/admin/agents/:id', async (req: AuthedRequest, res) => {
+  app.put('/api/admin/agents/:id', requireAnyPermission('agents'), async (req: AuthedRequest, res) => {
     const db = getDatabase();
     const agent = db.agents.find((a) => a.id === req.params.id);
     if (!agent) {
@@ -902,12 +1168,12 @@ async function startServer() {
       }
     }
 
-    logActivity(req.admin!.username, 'Updated agent profile', agent.name);
+    logActivity(req.authUser!.username, 'Updated agent profile', agent.name);
     await saveDatabase();
     res.json({ agent });
   });
 
-  app.delete('/api/admin/agents/:id', async (req: AuthedRequest, res) => {
+  app.delete('/api/admin/agents/:id', requireAnyPermission('agents'), async (req: AuthedRequest, res) => {
     const db = getDatabase();
     const idx = db.agents.findIndex((a) => a.id === req.params.id);
     if (idx === -1) {
@@ -925,13 +1191,13 @@ async function startServer() {
         }
       }
     }
-    logActivity(req.admin!.username, 'Removed agent', removed.name);
+    logActivity(req.authUser!.username, 'Removed agent', removed.name);
     await saveDatabase();
     res.json({ ok: true });
   });
 
   // Cities & Districts CRUD
-  app.get('/api/admin/cities', (_req, res) => {
+  app.get('/api/admin/cities', requireAnyPermission('cities', 'properties', 'reports'), (_req, res) => {
     const db = getDatabase();
     const counts = new Map<string, { total: number; rent: number; sale: number }>();
     for (const p of db.properties) {
@@ -946,7 +1212,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/cities', async (req: AuthedRequest, res) => {
+  app.post('/api/admin/cities', requireAnyPermission('cities'), async (req: AuthedRequest, res) => {
     const body = req.body || {};
     if (!isSafeString(body.name, 80)) {
       res.status(400).json({ error: 'City name is required.' });
@@ -975,12 +1241,12 @@ async function startServer() {
       imageUrl: String(body.imageUrl || '/src/assets/images/property_modern_villa_1796972414110.jpg'),
     };
     db.cities.push(newCity);
-    logActivity(req.admin!.username, 'Added city', newCity.name);
+    logActivity(req.authUser!.username, 'Added city', newCity.name);
     await saveDatabase();
     res.status(201).json({ city: newCity });
   });
 
-  app.put('/api/admin/cities/:id', async (req: AuthedRequest, res) => {
+  app.put('/api/admin/cities/:id', requireAnyPermission('cities'), async (req: AuthedRequest, res) => {
     const db = getDatabase();
     const city = db.cities.find((c) => c.id === req.params.id);
     if (!city) {
@@ -1008,12 +1274,12 @@ async function startServer() {
       }
     }
 
-    logActivity(req.admin!.username, 'Updated city & districts', city.name);
+    logActivity(req.authUser!.username, 'Updated city & districts', city.name);
     await saveDatabase();
     res.json({ city });
   });
 
-  app.delete('/api/admin/cities/:id', async (req: AuthedRequest, res) => {
+  app.delete('/api/admin/cities/:id', requireAnyPermission('cities'), async (req: AuthedRequest, res) => {
     const db = getDatabase();
     const idx = db.cities.findIndex((c) => c.id === req.params.id);
     if (idx === -1) {
@@ -1023,18 +1289,18 @@ async function startServer() {
     const [removed] = db.cities.splice(idx, 1);
     db.properties = db.properties.filter((p) => p.citySlug !== removed.slug);
     db.settings.popularCitySlugs = db.settings.popularCitySlugs.filter((s) => s !== removed.slug);
-    logActivity(req.admin!.username, 'Deleted city', removed.name);
+    logActivity(req.authUser!.username, 'Deleted city', removed.name);
     await saveDatabase();
     res.json({ ok: true });
   });
 
   // Inquiries & Customers
-  app.get('/api/admin/inquiries', (_req, res) => {
+  app.get('/api/admin/inquiries', requireAnyPermission('inquiries'), (_req, res) => {
     const db = getDatabase();
     res.json({ inquiries: db.inquiries });
   });
 
-  app.patch('/api/admin/inquiries/:id', async (req: AuthedRequest, res) => {
+  app.patch('/api/admin/inquiries/:id', requireAnyPermission('inquiries'), async (req: AuthedRequest, res) => {
     const db = getDatabase();
     const inq = db.inquiries.find((i) => i.id === req.params.id);
     if (!inq) {
@@ -1044,13 +1310,13 @@ async function startServer() {
     const status = req.body?.status;
     if (status === 'new' || status === 'contacted' || status === 'closed') {
       inq.status = status;
-      logActivity(req.admin!.username, `Marked inquiry as ${status}`, inq.customerName);
+      logActivity(req.authUser!.username, `Marked inquiry as ${status}`, inq.customerName);
       await saveDatabase();
     }
     res.json({ inquiry: inq });
   });
 
-  app.delete('/api/admin/inquiries/:id', async (req: AuthedRequest, res) => {
+  app.delete('/api/admin/inquiries/:id', requireAnyPermission('inquiries'), async (req: AuthedRequest, res) => {
     const db = getDatabase();
     const idx = db.inquiries.findIndex((i) => i.id === req.params.id);
     if (idx === -1) {
@@ -1058,18 +1324,18 @@ async function startServer() {
       return;
     }
     const [removed] = db.inquiries.splice(idx, 1);
-    logActivity(req.admin!.username, 'Deleted inquiry', removed.customerName);
+    logActivity(req.authUser!.username, 'Deleted inquiry', removed.customerName);
     await saveDatabase();
     res.json({ ok: true });
   });
 
   // Testimonials CRUD
-  app.get('/api/admin/testimonials', (_req, res) => {
+  app.get('/api/admin/testimonials', requireAnyPermission('testimonials'), (_req, res) => {
     const db = getDatabase();
     res.json({ testimonials: db.testimonials });
   });
 
-  app.post('/api/admin/testimonials', async (req: AuthedRequest, res) => {
+  app.post('/api/admin/testimonials', requireAnyPermission('testimonials'), async (req: AuthedRequest, res) => {
     const body = req.body || {};
     if (!isSafeString(body.name, 120) || !isSafeString(body.quoteSo || body.quoteEn, 1000)) {
       res.status(400).json({ error: 'Customer name and quote are required.' });
@@ -1088,12 +1354,12 @@ async function startServer() {
       published: body.published !== false,
     };
     db.testimonials.unshift(item);
-    logActivity(req.admin!.username, 'Added testimonial', item.name);
+    logActivity(req.authUser!.username, 'Added testimonial', item.name);
     await saveDatabase();
     res.status(201).json({ testimonial: item });
   });
 
-  app.put('/api/admin/testimonials/:id', async (req: AuthedRequest, res) => {
+  app.put('/api/admin/testimonials/:id', requireAnyPermission('testimonials'), async (req: AuthedRequest, res) => {
     const db = getDatabase();
     const item = db.testimonials.find((t) => t.id === req.params.id);
     if (!item) {
@@ -1110,12 +1376,12 @@ async function startServer() {
     if (body.rating !== undefined) item.rating = Math.min(5, Math.max(1, Number(body.rating)));
     if (typeof body.published === 'boolean') item.published = body.published;
 
-    logActivity(req.admin!.username, 'Updated testimonial', item.name);
+    logActivity(req.authUser!.username, 'Updated testimonial', item.name);
     await saveDatabase();
     res.json({ testimonial: item });
   });
 
-  app.delete('/api/admin/testimonials/:id', async (req: AuthedRequest, res) => {
+  app.delete('/api/admin/testimonials/:id', requireAnyPermission('testimonials'), async (req: AuthedRequest, res) => {
     const db = getDatabase();
     const idx = db.testimonials.findIndex((t) => t.id === req.params.id);
     if (idx === -1) {
@@ -1123,18 +1389,18 @@ async function startServer() {
       return;
     }
     const [removed] = db.testimonials.splice(idx, 1);
-    logActivity(req.admin!.username, 'Deleted testimonial', removed.name);
+    logActivity(req.authUser!.username, 'Deleted testimonial', removed.name);
     await saveDatabase();
     res.json({ ok: true });
   });
 
-  // Website Settings, Branding & Homepage Editor
+  // Website Settings, Branding & Homepage Editor (Mutations strictly Super Admin only!)
   app.get('/api/admin/settings', (_req, res) => {
     const db = getDatabase();
     res.json({ settings: db.settings });
   });
 
-  app.put('/api/admin/settings', async (req: AuthedRequest, res) => {
+  app.put('/api/admin/settings', requireSuperAdmin, async (req: AuthedRequest, res) => {
     const db = getDatabase();
     const patch = req.body || {};
     const current = db.settings;
@@ -1155,18 +1421,18 @@ async function startServer() {
         : current.popularCitySlugs,
     };
 
-    logActivity(req.admin!.username, 'Updated website settings & branding', db.settings.siteName);
+    logActivity(req.authUser!.username, 'Updated website settings & branding', db.settings.siteName);
     await saveDatabase();
     res.json({ settings: db.settings });
   });
 
   // Media Library
-  app.get('/api/admin/media', (_req, res) => {
+  app.get('/api/admin/media', requireAnyPermission('media', 'properties', 'agents'), (_req, res) => {
     const db = getDatabase();
     res.json({ media: db.media });
   });
 
-  app.post('/api/admin/media', async (req: AuthedRequest, res) => {
+  app.post('/api/admin/media', requireAnyPermission('media', 'properties', 'agents'), async (req: AuthedRequest, res) => {
     const { name, category, dataUrl } = req.body || {};
     if (!isSafeString(name, 140) || typeof dataUrl !== 'string') {
       res.status(400).json({ error: 'Image name and file data are required.' });
@@ -1213,23 +1479,30 @@ async function startServer() {
     await fs.promises.writeFile(targetPath, buffer);
 
     const db = getDatabase();
+    db.uploadedFiles[fileName] = {
+      fileName,
+      mimeType: mime,
+      base64: buffer.toString('base64'),
+      createdAt: new Date().toISOString(),
+    };
+
     const asset: MediaAsset = {
       id: `media-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       name: name.trim(),
       url: `/uploads/${fileName}`,
       category: ['property', 'agent', 'logo', 'banner', 'other'].includes(category) ? category : 'property',
       sizeBytes: buffer.length,
-      uploadedBy: req.admin!.username,
+      uploadedBy: req.authUser!.username,
       createdAt: new Date().toISOString(),
     };
 
     db.media.unshift(asset);
-    logActivity(req.admin!.username, 'Uploaded media asset', asset.name);
+    logActivity(req.authUser!.username, 'Uploaded media asset', asset.name);
     await saveDatabase();
     res.status(201).json({ asset });
   });
 
-  app.delete('/api/admin/media/:id', async (req: AuthedRequest, res) => {
+  app.delete('/api/admin/media/:id', requireAnyPermission('media'), async (req: AuthedRequest, res) => {
     const db = getDatabase();
     const idx = db.media.findIndex((m) => m.id === req.params.id);
     if (idx === -1) {
@@ -1239,24 +1512,140 @@ async function startServer() {
     const [removed] = db.media.splice(idx, 1);
     if (removed.url.startsWith('/uploads/')) {
       const fileName = path.basename(removed.url);
+      delete db.uploadedFiles[fileName];
       const targetPath = path.resolve(UPLOADS_DIR, fileName);
       if (targetPath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(targetPath)) {
         await fs.promises.unlink(targetPath);
       }
     }
-    logActivity(req.admin!.username, 'Deleted media asset', removed.name);
+    logActivity(req.authUser!.username, 'Deleted media asset', removed.name);
     await saveDatabase();
     res.json({ ok: true });
   });
 
-  // Security & Admin Accounts info
-  app.get('/api/admin/security', (req: AuthedRequest, res) => {
+  // ---------------------------------------------------------------------------
+  // ORDINARY USER MANAGEMENT & SUPER ADMIN SECURITY (Strictly Super Admin only)
+  // ---------------------------------------------------------------------------
+  app.get('/api/admin/users', requireSuperAdmin, (_req, res) => {
+    const db = getDatabase();
+    res.json({
+      users: db.users.map(toPublicManagedUser),
+      availablePermissions: ALL_USER_PERMISSIONS,
+    });
+  });
+
+  app.post('/api/admin/users', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const body = req.body || {};
+    if (!isSafeString(body.username, 60) || !isSafeString(body.displayName, 100)) {
+      res.status(400).json({ error: 'Username and display name are required.' });
+      return;
+    }
+    if (!isSafeString(body.password, 128) || body.password.trim().length < 8) {
+      res.status(400).json({ error: 'Password must be at least 8 characters.' });
+      return;
+    }
+
+    const cleanUsername = body.username.trim();
+    if (!/^[a-zA-Z0-9_.\-]{3,40}$/.test(cleanUsername)) {
+      res.status(400).json({
+        error: 'Username must be 3-40 characters (letters, numbers, dot, underscore, hyphen).',
+      });
+      return;
+    }
+
+    if (resolveCanonicalAdmin(cleanUsername)) {
+      res.status(409).json({ error: 'Username is reserved for authorized Super Administrators.' });
+      return;
+    }
+
+    const db = getDatabase();
+    if (db.users.some((u) => u.username.toLowerCase() === cleanUsername.toLowerCase())) {
+      res.status(409).json({ error: `Username "${cleanUsername}" already exists.` });
+      return;
+    }
+
+    const passwordHash = await hashPasswordBcrypt(body.password.trim());
+    const permissions = sanitizePermissions(body.permissions);
+
+    const newUser: StoredManagedUser = {
+      id: `user-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      username: cleanUsername,
+      displayName: body.displayName.trim(),
+      email: typeof body.email === 'string' ? body.email.trim().slice(0, 120) : '',
+      role: 'user',
+      permissions,
+      passwordHash,
+      sessionVersion: 1,
+      active: body.active !== false,
+      createdAt: new Date().toISOString(),
+      lastLoginAt: null,
+      createdBy: req.authUser!.username,
+    };
+
+    db.users.unshift(newUser);
+    logActivity(req.authUser!.username, 'Created ordinary user account', newUser.username);
+    await saveDatabase();
+    res.status(201).json({ user: toPublicManagedUser(newUser) });
+  });
+
+  app.put('/api/admin/users/:id', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const db = getDatabase();
+    const user = db.users.find((u) => u.id === req.params.id);
+    if (!user) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+
+    const body = req.body || {};
+    if (typeof body.displayName === 'string' && body.displayName.trim()) {
+      user.displayName = body.displayName.trim().slice(0, 100);
+    }
+    if (typeof body.email === 'string') {
+      user.email = body.email.trim().slice(0, 120);
+    }
+    if (Array.isArray(body.permissions)) {
+      user.permissions = sanitizePermissions(body.permissions);
+      user.sessionVersion += 1;
+    }
+    if (typeof body.active === 'boolean') {
+      user.active = body.active;
+      user.sessionVersion += 1;
+    }
+    if (typeof body.password === 'string' && body.password.trim().length > 0) {
+      if (body.password.trim().length < 8) {
+        res.status(400).json({ error: 'Updated password must be at least 8 characters.' });
+        return;
+      }
+      user.passwordHash = await hashPasswordBcrypt(body.password.trim());
+      user.sessionVersion += 1;
+    }
+
+    logActivity(req.authUser!.username, 'Updated ordinary user permissions/profile', user.username);
+    await saveDatabase();
+    res.json({ user: toPublicManagedUser(user) });
+  });
+
+  app.delete('/api/admin/users/:id', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    const db = getDatabase();
+    const idx = db.users.findIndex((u) => u.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+    const [removed] = db.users.splice(idx, 1);
+    logActivity(req.authUser!.username, 'Deleted ordinary user account', removed.username);
+    await saveDatabase();
+    res.json({ ok: true });
+  });
+
+  // Security & Admin Accounts info (Super Admin only)
+  app.get('/api/admin/security', requireSuperAdmin, (req: AuthedRequest, res) => {
     const db = getDatabase();
     const activeLocks = Array.from(failedLoginMap.entries())
       .filter(([, v]) => v.lockUntil > Date.now())
       .map(([k, v]) => ({ key: k.split('::')[0], lockUntil: new Date(v.lockUntil).toISOString() }));
     res.json({
-      currentAdmin: req.admin!.username,
+      currentAdmin: req.authUser!.username,
       admins: buildAdminProfiles(),
       activeLocks,
       recentSecurityLogs: db.activities.slice(0, 30),
@@ -1282,8 +1671,20 @@ async function startServer() {
     });
   }
 
+  // Structured JSON error handler
+  app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+    if (err.message?.includes('not allowed by CORS')) {
+      res.status(403).json({ error: err.message });
+      return;
+    }
+    console.error('Unhandled API error:', err);
+    res.status(500).json({ error: 'Internal server error.' });
+  });
+
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`FARSAMO REAL ESTATE server running on http://0.0.0.0:${PORT}`);
+    console.log(
+      `FARSAMO REAL ESTATE server running on http://0.0.0.0:${PORT} (${isPostgresEnabled() ? 'PostgreSQL' : 'JSON Store'})`,
+    );
   });
 }
 

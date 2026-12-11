@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: farsamo-real-estate-api
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: CORS_ORIGINS
+        value: https://kilyanimbaabee-boop.github.io
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: farsamo-postgres
+          property: connectionString
+
+databases:
+  - name: farsamo-postgres
+    plan: free
+    databaseName: farsamo_real_estate
+    user: farsamo_admin

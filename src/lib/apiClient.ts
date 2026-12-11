@@ -85,9 +85,23 @@ function getStaticCatalog() {
   return cachedStaticCatalog;
 }
 
+export function getApiBaseUrl(): string {
+  const raw = import.meta.env.VITE_API_BASE_URL || '';
+  return raw.trim().replace(/\/+$/, '');
+}
+
+export function apiUrl(path: string): string {
+  if (path.startsWith('http://') || path.startsWith('https://')) {
+    return path;
+  }
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const base = getApiBaseUrl();
+  return base ? `${base}${normalizedPath}` : normalizedPath;
+}
+
 async function tryApiJson<T>(url: string, init?: RequestInit): Promise<{ ok: true; data: T } | { ok: false; status: number; isJson: boolean; error?: string }> {
   try {
-    const res = await fetch(url, init);
+    const res = await fetch(apiUrl(url), init);
     const contentType = res.headers.get('content-type') || '';
     const isJson = contentType.includes('application/json');
     if (!isJson) {

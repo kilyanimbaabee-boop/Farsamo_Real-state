@@ -23,6 +23,7 @@ import {
   Star,
   Tag,
   Trash2,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -31,13 +32,17 @@ import type {
   AdminOverviewStats,
   AdminProfile,
   Agent,
+  AuthUser,
   City,
   Inquiry,
+  ManagedUser,
   MediaAsset,
   Property,
   SiteSettings,
   Testimonial,
+  UserPermission,
 } from '../../shared/types';
+import { apiUrl } from '../../lib/apiClient';
 import { formatUsd } from '../../lib/i18n';
 import { resolveAssetUrl } from '../../lib/assets';
 import { BrandLogo } from '../BrandLogo';
@@ -51,6 +56,7 @@ import {
   SecurityAndAccountsTab,
   SettingsEditorTab,
   TestimonialsTab,
+  UsersManagementTab,
 } from './AdminSecondaryTabs';
 
 type AdminMenuKey =
@@ -69,47 +75,50 @@ type AdminMenuKey =
   | 'media-library'
   | 'testimonials'
   | 'reports'
+  | 'users'
   | 'accounts'
   | 'security'
   | 'settings';
 
 interface AdminDashboardProps {
   token: string;
-  admin: {
-    username: 'Abdikhabir' | 'Mohamed';
-    displayName: string;
-    role: 'Super Administrator';
-    lastLoginAt: string | null;
-  };
+  user: AuthUser;
   onTokenRefreshed: (token: string) => void;
   onLogout: () => void;
   onViewPublicSite: () => void;
 }
 
-const MENU_ITEMS: { key: AdminMenuKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+const MENU_ITEMS: {
+  key: AdminMenuKey;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  permission?: UserPermission;
+  superAdminOnly?: boolean;
+}[] = [
   { key: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { key: 'properties', label: 'Properties', icon: Building2 },
-  { key: 'add-property', label: 'Add New Property', icon: PlusCircle },
-  { key: 'for-rent', label: 'For Rent', icon: Home },
-  { key: 'for-sale', label: 'For Sale', icon: Tag },
-  { key: 'agents', label: 'Agents', icon: Users },
-  { key: 'cities', label: 'Cities', icon: MapPin },
-  { key: 'districts', label: 'Districts', icon: Globe },
-  { key: 'customers', label: 'Customers', icon: Users },
-  { key: 'messages', label: 'Messages', icon: MessageSquare },
-  { key: 'website-editor', label: 'Website Editor', icon: FileText },
-  { key: 'branding', label: 'Branding', icon: Palette },
-  { key: 'media-library', label: 'Media Library', icon: Image },
-  { key: 'testimonials', label: 'Testimonials', icon: Star },
-  { key: 'reports', label: 'Reports & Analytics', icon: BarChart3 },
-  { key: 'accounts', label: 'Administrator Accounts', icon: KeyRound },
-  { key: 'security', label: 'Security', icon: ShieldCheck },
-  { key: 'settings', label: 'General Settings', icon: Settings },
+  { key: 'properties', label: 'Properties', icon: Building2, permission: 'properties' },
+  { key: 'add-property', label: 'Add New Property', icon: PlusCircle, permission: 'properties' },
+  { key: 'for-rent', label: 'For Rent', icon: Home, permission: 'properties' },
+  { key: 'for-sale', label: 'For Sale', icon: Tag, permission: 'properties' },
+  { key: 'agents', label: 'Agents', icon: Users, permission: 'agents' },
+  { key: 'cities', label: 'Cities', icon: MapPin, permission: 'cities' },
+  { key: 'districts', label: 'Districts', icon: Globe, permission: 'cities' },
+  { key: 'customers', label: 'Customers', icon: Users, permission: 'inquiries' },
+  { key: 'messages', label: 'Messages', icon: MessageSquare, permission: 'inquiries' },
+  { key: 'website-editor', label: 'Website Editor', icon: FileText, superAdminOnly: true },
+  { key: 'branding', label: 'Branding', icon: Palette, superAdminOnly: true },
+  { key: 'media-library', label: 'Media Library', icon: Image, permission: 'media' },
+  { key: 'testimonials', label: 'Testimonials', icon: Star, permission: 'testimonials' },
+  { key: 'reports', label: 'Reports & Analytics', icon: BarChart3, permission: 'reports' },
+  { key: 'users', label: 'Registered Users', icon: UserCheck, superAdminOnly: true },
+  { key: 'accounts', label: 'Administrator Accounts', icon: KeyRound, superAdminOnly: true },
+  { key: 'security', label: 'Security', icon: ShieldCheck, superAdminOnly: true },
+  { key: 'settings', label: 'General Settings', icon: Settings, superAdminOnly: true },
 ];
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   token,
-  admin,
+  user,
   onTokenRefreshed,
   onLogout,
   onViewPublicSite,
@@ -125,6 +134,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [testimonials, setTestimonials] = useState<Testimonial[]>([]);
   const [settings, setSettings] = useState<SiteSettings | null>(null);
   const [media, setMedia] = useState<MediaAsset[]>([]);
+  const [managedUsers, setManagedUsers] = useState<ManagedUser[]>([]);
   const [adminProfiles, setAdminProfiles] = useState<AdminProfile[]>([]);
   const [securityLogs, setSecurityLogs] = useState<ActivityLog[]>([]);
 
@@ -138,6 +148,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [propTotalPages, setPropTotalPages] = useState(1);
   const [editingProperty, setEditingProperty] = useState<Property | null>(null);
 
+  const visibleMenuItems = MENU_ITEMS.filter((item) => {
+    if (user.isSuperAdmin) return true;
+    if (item.superAdminOnly) return false;
+    if (!item.permission) return true;
+    return user.permissions.includes(item.permission);
+  });
+
+  const canAccess = useCallback(
+    (perm?: UserPermission) => user.isSuperAdmin || (perm ? user.permissions.includes(perm) : true),
+    [user],
+  );
+
   const notify = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(''), 3200);
@@ -145,44 +167,63 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const authHeaders = { Authorization: `Bearer ${token}` };
 
-  const refreshAll = useCallback(async () => {
-    const [ovRes, ciRes, agRes, inqRes, teRes, seRes, meRes, secRes] = await Promise.all([
-      fetch('/api/admin/overview', { headers: authHeaders }),
-      fetch('/api/admin/cities', { headers: authHeaders }),
-      fetch('/api/admin/agents', { headers: authHeaders }),
-      fetch('/api/admin/inquiries', { headers: authHeaders }),
-      fetch('/api/admin/testimonials', { headers: authHeaders }),
-      fetch('/api/admin/settings', { headers: authHeaders }),
-      fetch('/api/admin/media', { headers: authHeaders }),
-      fetch('/api/admin/security', { headers: authHeaders }),
-    ]);
+  const safeFetchJson = async <T,>(path: string): Promise<{ status: number; data: T | null }> => {
+    const res = await fetch(apiUrl(path), { headers: { Authorization: `Bearer ${token}` } });
+    if (res.status === 401) {
+      return { status: 401, data: null };
+    }
+    if (!res.ok) {
+      return { status: res.status, data: null };
+    }
+    const data = (await res.json()) as T;
+    return { status: res.status, data };
+  };
 
+  const refreshAll = useCallback(async () => {
+    const ovRes = await safeFetchJson<AdminOverviewStats>('/api/admin/overview');
     if (ovRes.status === 401) {
       onLogout();
       return;
     }
+    if (ovRes.data) setOverview(ovRes.data);
 
-    const [ov, ci, ag, inq, te, se, me, sec] = await Promise.all([
-      ovRes.json(),
-      ciRes.json(),
-      agRes.json(),
-      inqRes.json(),
-      teRes.json(),
-      seRes.json(),
-      meRes.json(),
-      secRes.json(),
+    const [ciRes, agRes, inqRes, teRes, seRes, meRes, usrRes, secRes] = await Promise.all([
+      canAccess('cities') || canAccess('properties') || canAccess('reports')
+        ? safeFetchJson<{ cities: (City & { counts?: { total: number; rent: number; sale: number } })[] }>('/api/admin/cities')
+        : Promise.resolve({ status: 200, data: null }),
+      canAccess('agents') || canAccess('properties')
+        ? safeFetchJson<{ agents: (Agent & { propertyCount?: number })[] }>('/api/admin/agents')
+        : Promise.resolve({ status: 200, data: null }),
+      canAccess('inquiries')
+        ? safeFetchJson<{ inquiries: Inquiry[] }>('/api/admin/inquiries')
+        : Promise.resolve({ status: 200, data: null }),
+      canAccess('testimonials')
+        ? safeFetchJson<{ testimonials: Testimonial[] }>('/api/admin/testimonials')
+        : Promise.resolve({ status: 200, data: null }),
+      safeFetchJson<{ settings: SiteSettings }>('/api/admin/settings'),
+      canAccess('media') || canAccess('properties') || canAccess('agents')
+        ? safeFetchJson<{ media: MediaAsset[] }>('/api/admin/media')
+        : Promise.resolve({ status: 200, data: null }),
+      user.isSuperAdmin
+        ? safeFetchJson<{ users: ManagedUser[] }>('/api/admin/users')
+        : Promise.resolve({ status: 200, data: null }),
+      user.isSuperAdmin
+        ? safeFetchJson<{ admins: AdminProfile[]; recentSecurityLogs: ActivityLog[] }>('/api/admin/security')
+        : Promise.resolve({ status: 200, data: null }),
     ]);
 
-    setOverview(ov);
-    setCities(ci.cities || []);
-    setAgents(ag.agents || []);
-    setInquiries(inq.inquiries || []);
-    setTestimonials(te.testimonials || []);
-    setSettings(se.settings || null);
-    setMedia(me.media || []);
-    setAdminProfiles(sec.admins || []);
-    setSecurityLogs(sec.recentSecurityLogs || []);
-  }, [token]);
+    if (ciRes.data) setCities(ciRes.data.cities || []);
+    if (agRes.data) setAgents(agRes.data.agents || []);
+    if (inqRes.data) setInquiries(inqRes.data.inquiries || []);
+    if (teRes.data) setTestimonials(teRes.data.testimonials || []);
+    if (seRes.data) setSettings(seRes.data.settings || null);
+    if (meRes.data) setMedia(meRes.data.media || []);
+    if (usrRes.data) setManagedUsers(usrRes.data.users || []);
+    if (secRes.data) {
+      setAdminProfiles(secRes.data.admins || []);
+      setSecurityLogs(secRes.data.recentSecurityLogs || []);
+    }
+  }, [token, user.isSuperAdmin, canAccess]);
 
   const fetchPropertiesTable = useCallback(async () => {
     const params = new URLSearchParams();
@@ -194,7 +235,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     params.set('page', String(propPage));
     params.set('limit', '15');
 
-    const res = await fetch(`/api/public/properties?${params.toString()}`);
+    const res = await fetch(apiUrl(`/api/public/properties?${params.toString()}`));
     const data = await res.json();
     let items: Property[] = data.items || [];
     if (propStatus) {
@@ -214,7 +255,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [fetchPropertiesTable]);
 
   const quickUpdateProperty = async (id: string, patch: Record<string, unknown>, message: string) => {
-    const res = await fetch(`/api/admin/properties/${id}`, {
+    const res = await fetch(apiUrl(`/api/admin/properties/${id}`), {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify(patch),
@@ -222,23 +263,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (res.ok) {
       notify(message);
       await Promise.all([fetchPropertiesTable(), refreshAll()]);
+    } else {
+      const err = await res.json().catch(() => ({}));
+      notify(err.error || 'Action denied.');
     }
   };
 
   const deleteProperty = async (id: string) => {
-    const res = await fetch(`/api/admin/properties/${id}`, {
+    const res = await fetch(apiUrl(`/api/admin/properties/${id}`), {
       method: 'DELETE',
       headers: authHeaders,
     });
     if (res.ok) {
       notify('Property deleted.');
       await Promise.all([fetchPropertiesTable(), refreshAll()]);
+    } else {
+      const err = await res.json().catch(() => ({}));
+      notify(err.error || 'Action denied.');
     }
   };
 
   const helpers = {
     token,
-    currentAdmin: admin.username,
+    currentAdmin: user.username,
+    isSuperAdmin: user.isSuperAdmin,
     notify,
     refreshAll,
   };
@@ -263,12 +311,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
 
         <div className="border-b border-white/10 px-5 py-3 text-xs">
-          <p className="font-bold text-white">{admin.displayName}</p>
-          <p className="text-[#E6CF83]">{admin.role}</p>
+          <p className="font-bold text-white">{user.displayName}</p>
+          <p className="text-[#E6CF83]">{user.roleLabel}</p>
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-0.5">
-          {MENU_ITEMS.map((item) => {
+          {visibleMenuItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.key;
             return (
@@ -704,21 +752,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {activeTab === 'customers' && <InquiriesTab inquiries={inquiries} mode="customers" helpers={helpers} />}
           {activeTab === 'messages' && <InquiriesTab inquiries={inquiries} mode="messages" helpers={helpers} />}
 
-          {activeTab === 'website-editor' && settings && (
+          {activeTab === 'website-editor' && user.isSuperAdmin && settings && (
             <SettingsEditorTab settings={settings} media={media} cities={cities} mode="website" helpers={helpers} />
           )}
-          {activeTab === 'branding' && settings && (
+          {activeTab === 'branding' && user.isSuperAdmin && settings && (
             <SettingsEditorTab settings={settings} media={media} cities={cities} mode="branding" helpers={helpers} />
           )}
-          {activeTab === 'settings' && settings && (
+          {activeTab === 'settings' && user.isSuperAdmin && settings && (
             <SettingsEditorTab settings={settings} media={media} cities={cities} mode="general" helpers={helpers} />
           )}
 
-          {activeTab === 'media-library' && <MediaLibraryTab media={media} helpers={helpers} />}
-          {activeTab === 'testimonials' && <TestimonialsTab testimonials={testimonials} helpers={helpers} />}
-          {activeTab === 'reports' && overview && <ReportsTab overview={overview} cities={cities} />}
+          {activeTab === 'media-library' && canAccess('media') && <MediaLibraryTab media={media} helpers={helpers} />}
+          {activeTab === 'testimonials' && canAccess('testimonials') && (
+            <TestimonialsTab testimonials={testimonials} helpers={helpers} />
+          )}
+          {activeTab === 'reports' && canAccess('reports') && overview && <ReportsTab overview={overview} cities={cities} />}
 
-          {(activeTab === 'accounts' || activeTab === 'security') && settings && (
+          {activeTab === 'users' && user.isSuperAdmin && (
+            <UsersManagementTab users={managedUsers} helpers={helpers} />
+          )}
+
+          {(activeTab === 'accounts' || activeTab === 'security') && user.isSuperAdmin && settings && (
             <SecurityAndAccountsTab
               mode={activeTab}
               admins={adminProfiles}

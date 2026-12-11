@@ -1,21 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, KeyRound, Lock, ShieldCheck, UserCheck } from 'lucide-react';
-import type { AdminProfile } from '../../shared/types';
-import { fetchBackendJson, StaticHostingUnavailableError } from '../../lib/apiClient';
+import type { AdminProfile, AuthUser } from '../../shared/types';
+import { apiUrl, fetchBackendJson, getApiBaseUrl, StaticHostingUnavailableError } from '../../lib/apiClient';
 import { BrandLogo } from '../BrandLogo';
 
-interface AdminSession {
+interface AuthSession {
   token: string;
-  admin: {
-    username: 'Abdikhabir' | 'Mohamed';
-    displayName: string;
-    role: 'Super Administrator';
-    lastLoginAt: string | null;
-  };
+  user: AuthUser;
 }
 
 interface AdminLoginProps {
-  onSuccess: (session: AdminSession) => void;
+  onSuccess: (session: AuthSession) => void;
   onExit: () => void;
 }
 
@@ -25,7 +20,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onSuccess, onExit }) => 
   const [admins, setAdmins] = useState<AdminProfile[]>([]);
 
   // First-run password claim state
-  const [abdikhabirPass, setAbdikhabirPass] = useState('');
+  const [abdikhabbirPass, setAbdikhabbirPass] = useState('');
   const [mohamedPass, setMohamedPass] = useState('');
 
   // Login state
@@ -38,6 +33,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onSuccess, onExit }) => 
   const loadAuthStatus = async () => {
     setLoadingStatus(true);
     setStaticMode(false);
+    setError('');
     try {
       const data = await fetchBackendJson<{ needsInitialSetup: boolean; admins: AdminProfile[] }>('/api/auth/status');
       setNeedsInitialSetup(Boolean(data.needsInitialSetup));
@@ -62,11 +58,11 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onSuccess, onExit }) => 
     setError('');
     setSubmitting(true);
     try {
-      const res = await fetch('/api/auth/bootstrap', {
+      const res = await fetch(apiUrl('/api/auth/bootstrap'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          abdikhabirPassword: abdikhabirPass,
+          abdikhabbirPassword: abdikhabbirPass,
           mohamedPassword: mohamedPass,
         }),
       });
@@ -74,7 +70,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onSuccess, onExit }) => 
       if (!res.ok) throw new Error(data.error || 'Failed to initialize administrator accounts');
       setNeedsInitialSetup(false);
       setAdmins(data.admins || []);
-      setUsername('Abdikhabir');
+      setUsername('Abdikhabbir');
       setPassword('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Initialization failed');
@@ -88,20 +84,31 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onSuccess, onExit }) => 
     setError('');
     setSubmitting(true);
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await fetch(apiUrl('/api/auth/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: username.trim(), password }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Login failed');
-      onSuccess({ token: data.token, admin: data.admin });
+      const user: AuthUser = data.user || {
+        username: data.admin.username,
+        displayName: data.admin.displayName,
+        role: 'super_admin',
+        roleLabel: 'Super Administrator',
+        permissions: ['properties', 'agents', 'cities', 'inquiries', 'media', 'testimonials', 'reports'],
+        isSuperAdmin: true,
+        lastLoginAt: data.admin.lastLoginAt,
+      };
+      onSuccess({ token: data.token, user });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed');
     } finally {
       setSubmitting(false);
     }
   };
+
+  const configuredApiUrl = getApiBaseUrl();
 
   return (
     <div className="min-h-screen bg-[#071327] flex flex-col justify-center px-4 py-12">
@@ -127,7 +134,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onSuccess, onExit }) => 
               FARSAMO REAL ESTATE – ADMIN OFFICE
             </h1>
             <p className="mt-1 text-xs text-slate-500">
-              Restricted portal for authorized Super Administrators (Abdikhabir &amp; Mohamed) only.
+              Restricted portal for authorized Super Administrators (Abdikhabbir &amp; Mohamed) and assigned staff accounts.
             </p>
           </div>
 
@@ -136,20 +143,31 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onSuccess, onExit }) => 
           ) : staticMode ? (
             <div className="space-y-4">
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 space-y-2">
-                <p className="font-bold text-sm text-[#0B1D3A]">Static Hosting Mode (GitHub Pages)</p>
+                <p className="font-bold text-sm text-[#0B1D3A]">
+                  {configuredApiUrl ? 'Backend Server Unreachable' : 'Backend API URL Not Configured'}
+                </p>
                 <p className="leading-relaxed">
-                  The public FARSAMO REAL ESTATE website (25 Somalia cities &amp; 1,250 listings) is active.
-                  Server-side Administrator login for Abdikhabir &amp; Mohamed requires the Node.js Express backend
-                  (<code className="rounded bg-amber-100 px-1 py-0.5 font-mono-num">npm start</code>).
+                  {configuredApiUrl
+                    ? `Could not reach the backend server at ${configuredApiUrl}. Please ensure the Express server is running and CORS allows this site.`
+                    : 'The public FARSAMO REAL ESTATE website (25 Somalia cities & 1,250 listings) is active. To connect the Admin Office on GitHub Pages, deploy the Node.js Express backend (e.g., on Render) and set VITE_API_BASE_URL in your GitHub Actions variables.'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={onExit}
-                className="w-full rounded-lg bg-[#0B1D3A] px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-[#143263] cursor-pointer"
-              >
-                Return to Public Website
-              </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => void loadAuthStatus()}
+                  className="flex-1 rounded-lg border border-[#0B1D3A] px-4 py-3 text-sm font-bold text-[#0B1D3A] transition-colors hover:bg-slate-50 cursor-pointer"
+                >
+                  Retry Connection
+                </button>
+                <button
+                  type="button"
+                  onClick={onExit}
+                  className="flex-1 rounded-lg bg-[#0B1D3A] px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-[#143263] cursor-pointer"
+                >
+                  Public Website
+                </button>
+              </div>
             </div>
           ) : needsInitialSetup ? (
             <form onSubmit={handleBootstrap} className="space-y-4">
@@ -159,8 +177,8 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onSuccess, onExit }) => 
                   First-Run Super Administrator Password Setup
                 </p>
                 <p className="mt-1 leading-relaxed">
-                  Set initial passwords (min. 8 characters) for both authorized administrators. Passwords are
-                  securely hashed on the server and this setup locks permanently once completed.
+                  Set initial passwords (min. 8 characters) for both authorized Super Administrators. Passwords are
+                  hashed with bcrypt on the server and this setup locks permanently once completed.
                 </p>
               </div>
 
@@ -170,17 +188,17 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onSuccess, onExit }) => 
                 </div>
               )}
 
-              {!admins.find((a) => a.username === 'Abdikhabir')?.hasPasswordSet && (
+              {!admins.find((a) => a.username === 'Abdikhabbir')?.hasPasswordSet && (
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-[#0B1D3A]">
-                    Abdikhabir — Initial Password
+                    Abdikhabbir — Initial Password
                   </label>
                   <input
                     type="password"
                     required
                     minLength={8}
-                    value={abdikhabirPass}
-                    onChange={(e) => setAbdikhabirPass(e.target.value)}
+                    value={abdikhabbirPass}
+                    onChange={(e) => setAbdikhabbirPass(e.target.value)}
                     placeholder="Minimum 8 characters"
                     className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:border-[#0B1D3A] focus:outline-none"
                   />
@@ -222,7 +240,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onSuccess, onExit }) => 
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-[#0B1D3A]">
-                  Administrator Username
+                  Administrator or User Username
                 </label>
                 <div className="relative">
                   <UserCheck className="pointer-events-none absolute top-3 left-3 h-4 w-4 text-slate-400" />
@@ -232,7 +250,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onSuccess, onExit }) => 
                     autoComplete="username"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="Abdikhabir or Mohamed"
+                    placeholder="Abdikhabbir, Mohamed, or staff username"
                     className="w-full rounded-lg border border-slate-300 py-2.5 pr-3.5 pl-9 text-sm focus:border-[#0B1D3A] focus:outline-none"
                   />
                 </div>
@@ -264,7 +282,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onSuccess, onExit }) => 
 
               <div className="flex items-center gap-2 pt-2 text-[11px] text-slate-500">
                 <ShieldCheck className="h-4 w-4 shrink-0 text-[#C9A227]" />
-                <span>Protected by scrypt password hashing, session validation, and login lockout protection.</span>
+                <span>Protected by bcrypt hashing, JWT session tokens, and login lockout protection.</span>
               </div>
             </form>
           )}
