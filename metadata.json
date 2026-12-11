@@ -1,0 +1,6 @@
+{
+  "name": "FARSAMO REAL ESTATE",
+  "description": "FARSAMO REAL ESTATE — Gurigaaga Riyada, Halkaan Ka Hel. Somalia's premier real estate platform across 25 cities with bilingual Somali/English search, interactive map, agent directory, and secure Admin Office.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

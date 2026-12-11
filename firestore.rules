@@ -1,0 +1,125 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'kilyanimbaabee@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidSiteSettings(data) {
+      return data.keys().hasAll(['siteName', 'tagline', 'isPublished', 'updatedAt'])
+        && data.keys().hasOnly(['siteName', 'tagline', 'logoUrl', 'primaryColor', 'accentColor', 'heroTitle', 'heroSubtitle', 'phone', 'whatsapp', 'email', 'isPublished', 'updatedAt'])
+        && data.siteName is string && data.siteName.size() >= 2 && data.siteName.size() <= 120
+        && data.tagline is string && data.tagline.size() >= 2 && data.tagline.size() <= 200
+        && data.isPublished is bool
+        && data.updatedAt is timestamp
+        && (!data.keys().hasAny(['logoUrl']) || (data.logoUrl is string && data.logoUrl.size() <= 500))
+        && (!data.keys().hasAny(['primaryColor']) || (data.primaryColor is string && data.primaryColor.size() == 7 && data.primaryColor.matches('^#[0-9A-Fa-f]{6}$')))
+        && (!data.keys().hasAny(['accentColor']) || (data.accentColor is string && data.accentColor.size() == 7 && data.accentColor.matches('^#[0-9A-Fa-f]{6}$')))
+        && (!data.keys().hasAny(['heroTitle']) || (data.heroTitle is string && data.heroTitle.size() <= 200))
+        && (!data.keys().hasAny(['heroSubtitle']) || (data.heroSubtitle is string && data.heroSubtitle.size() <= 400))
+        && (!data.keys().hasAny(['phone']) || (data.phone is string && data.phone.size() <= 40))
+        && (!data.keys().hasAny(['whatsapp']) || (data.whatsapp is string && data.whatsapp.size() <= 40))
+        && (!data.keys().hasAny(['email']) || (data.email is string && data.email.size() <= 120));
+    }
+
+    function isValidProperty(data) {
+      return data.keys().hasAll(['id', 'title', 'price', 'purpose', 'citySlug', 'district', 'category', 'status', 'isPublished', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'price', 'purpose', 'citySlug', 'district', 'category', 'status', 'isPublished', 'isDemo', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 200
+        && data.price is number && data.price >= 0
+        && data.purpose in ['rent', 'sale']
+        && data.citySlug is string && data.citySlug.size() >= 2 && data.citySlug.size() <= 80
+        && data.district is string && data.district.size() >= 1 && data.district.size() <= 100
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 80
+        && data.status in ['active', 'rented', 'sold', 'pending']
+        && data.isPublished is bool
+        && (!data.keys().hasAny(['isDemo']) || data.isDemo is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInquiry(data) {
+      return data.keys().hasAll(['id', 'customerName', 'customerPhone', 'message', 'status', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['id', 'propertyId', 'customerName', 'customerPhone', 'customerEmail', 'message', 'status', 'ownerUid', 'createdAt'])
+        && isValidId(data.id)
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 120
+        && data.customerPhone is string && data.customerPhone.size() >= 5 && data.customerPhone.size() <= 40
+        && (!data.keys().hasAny(['customerEmail']) || (data.customerEmail is string && data.customerEmail.size() <= 120))
+        && (!data.keys().hasAny(['propertyId']) || (data.propertyId is string && data.propertyId.size() <= 128))
+        && data.message is string && data.message.size() >= 3 && data.message.size() <= 2000
+        && data.status in ['new', 'contacted', 'closed']
+        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdmin(data) {
+      return data.keys().hasAll(['uid', 'email', 'role'])
+        && data.keys().hasOnly(['uid', 'email', 'role'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 120
+        && data.role == 'super_admin';
+    }
+
+    match /test/{docId} {
+      allow get: if isValidId(docId) && docId == 'connection';
+    }
+
+    match /siteSettings/{settingId} {
+      allow get: if isValidId(settingId) && (existing().isPublished == true || isAdmin());
+      allow list: if existing().isPublished == true || isAdmin();
+      allow create: if isValidId(settingId) && isAdmin() && isValidSiteSettings(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && isAdmin() && isValidSiteSettings(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    match /properties/{propertyId} {
+      allow get: if isValidId(propertyId) && (existing().isPublished == true || isAdmin());
+      allow list: if existing().isPublished == true || isAdmin();
+      allow create: if isValidId(propertyId) && isAdmin() && isValidProperty(incoming()) && incoming().id == propertyId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(propertyId) && isAdmin() && isValidProperty(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(propertyId) && isAdmin();
+    }
+
+    match /inquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(inquiryId) && isVerifiedUser() && isValidInquiry(incoming()) && incoming().id == inquiryId && incoming().ownerUid == request.auth.uid && incoming().status == 'new' && incoming().createdAt == request.time;
+      allow update: if isValidId(inquiryId) && isAdmin() && isValidInquiry(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['status']) && incoming().id == existing().id && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(inquiryId) && isAdmin();
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(uid) && isAdmin() && isValidAdmin(incoming()) && incoming().uid == uid;
+    }
+  }
+}
